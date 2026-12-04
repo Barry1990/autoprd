@@ -1,0 +1,848 @@
+<template>
+  <div class="workbench">
+    <!-- 顶部工具栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-logo">⚡</span>
+          <span class="brand-name">AutoPRD</span>
+        </div>
+
+        <el-select
+          v-model="activeProjectId"
+          placeholder="选择项目"
+          size="small"
+          style="width: 220px;"
+          @change="handleProjectChange"
+        >
+          <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+        </el-select>
+        <el-button size="small" type="primary" plain @click="projectDialogVisible = true">+ 新建项目</el-button>
+        <el-button
+          v-if="activeProject"
+          size="small"
+          type="danger"
+          plain
+          @click="handleDeleteProject"
+        >
+          删除
+        </el-button>
+      </div>
+
+      <div class="topbar-right">
+        <el-select
+          v-model="activeAiConfigId"
+          placeholder="未配置大模型"
+          size="small"
+          style="width: 180px;"
+        >
+          <el-option v-for="c in aiConfigs" :key="c.id" :label="`${c.name} (${c.model})`" :value="c.id" />
+        </el-select>
+        <el-button size="small" @click="aiDialogVisible = true">⚙️ 模型配置</el-button>
+
+        <el-divider direction="vertical" />
+
+        <el-button size="small" :disabled="!activeProject" @click="handleExportPrd">导出 PRD (.md)</el-button>
+        <el-button size="small" type="success" :disabled="!activeProject" @click="handleExportPrototype">
+          导出原型 (.zip)
+        </el-button>
+      </div>
+    </header>
+
+    <!-- 主体三栏 -->
+    <main v-if="activeProject" class="main-grid">
+      <!-- 左栏：模块树 + AI 对话 -->
+      <section class="left-panel">
+        <!-- 模块树 -->
+        <div class="module-section">
+          <div class="section-header">
+            <span>🗂️ 产品模块树（无限层级）</span>
+            <el-button link type="primary" size="small" @click="handleAddModule(null)">+ 根模块</el-button>
+          </div>
+          <div class="module-list">
+            <div
+              class="module-item"
+              :class="{ active: activeModuleId === null }"
+              @click="selectModule(null)"
+            >
+              <span class="module-title">📋 全局大纲与架构</span>
+            </div>
+
+            <el-tree
+              :data="moduleTree"
+              node-key="id"
+              default-expand-all
+              :expand-on-click-node="false"
+              :highlight-current="false"
+              class="custom-module-tree"
+              @node-click="(data: ModuleTreeNode) => selectModule(data.id)"
+            >
+              <template #default="{ data }">
+                <div class="tree-node-row" :class="{ active: activeModuleId === data.id }">
+                  <div class="module-info">
+                    <span class="node-icon">{{ data.children.length > 0 ? '📁' : '📄' }}</span>
+                    <span class="module-title" :title="data.title">{{ data.title }}</span>
+                    <span class="module-badges">
+                      <span v-if="data.children.length > 0" class="badge badge-dir">目录</span>
+                      <span v-if="data.prdMarkdown" class="badge badge-prd">PRD</span>
+                      <span v-if="data.children.length === 0 && data.prototypeHtml" class="badge badge-proto">原型</span>
+                    </span>
+                  </div>
+                  <div class="tree-node-actions">
+                    <el-button
+                      link
+                      type="primary"
+                      size="small"
+                      title="在此节点下新增子模块"
+                      @click.stop="handleAddModule(data.id, data.title)"
+                    >
+                      +
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      size="small"
+                      title="删除节点"
+                      @click.stop="handleDeleteModule(data)"
+                    >
+                      ×
+                    </el-button>
+                  </div>
+                </div>
+              </template>
+            </el-tree>
+          </div>
+        </div>
+
+        <!-- AI 对话 -->
+        <div class="chat-section">
+          <div class="section-header">
+            <span>💬 AI 助手 · {{ activeModule ? activeModule.title : '全局大纲' }}</span>
+            <el-button link type="info" size="small" @click="handleClearChat">清空对话</el-button>
+          </div>
+
+          <div ref="chatScrollRef" class="chat-messages">
+            <div v-if="messages.length === 0 && !streamingText" class="chat-empty">
+              <div v-if="!activeModule">
+                描述你想做的系统（如“我想做一个SaaS工单系统，包含工单提交、派单、SLA统计”），AI 会帮你生成产品大纲与模块列表。
+              </div>
+              <div v-else>
+                当前正在编写「<b>{{ activeModule.title }}</b>」。你可以让 AI 生成本模块的 PRD 和原型页面，或提出修改要求。
+              </div>
+            </div>
+
+            <div
+              v-for="msg in messages"
+              :key="msg.id"
+              class="chat-bubble"
+              :class="`role-${msg.role}`"
+            >
+              <div class="bubble-role">{{ msg.role === 'user' ? '产品经理' : 'AI 助手' }}</div>
+              <div class="bubble-content md-body" v-html="renderMsg(msg.content)" />
+            </div>
+
+            <div v-if="streaming" class="chat-bubble role-assistant">
+              <div class="bubble-role">AI 助手（生成中...）</div>
+              <div class="bubble-content md-body" v-html="renderMsg(formatStreamingDisplay(streamingText))" />
+            </div>
+          </div>
+
+          <div class="chat-input-area">
+            <div class="quick-actions">
+              <el-button
+                v-if="!activeModule"
+                size="small"
+                plain
+                :disabled="streaming"
+                @click="sendQuickPrompt('请根据项目描述，为我生成完整的产品大纲和核心功能模块列表。')"
+              >
+                ✨ 生成大纲与模块
+              </el-button>
+              <el-button
+                v-else-if="isActiveDirectory"
+                size="small"
+                plain
+                :disabled="streaming"
+                @click="sendQuickPrompt(`请为「${activeModule.title}」目录分组编写模块概述与业务边界 PRD。`)"
+              >
+                ✨ 生成目录概述 PRD
+              </el-button>
+              <el-button
+                v-else
+                size="small"
+                plain
+                :disabled="streaming"
+                @click="sendQuickPrompt(`请为「${activeModule.title}」页面编写详细的 PRD 文档，并同步生成独立运行的单页交互原型（不要包含全局侧边栏和顶栏）。`)"
+              >
+                ✨ 生成 PRD + 独立原型
+              </el-button>
+            </div>
+            <div class="input-row">
+              <el-input
+                v-model="chatInput"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 5 }"
+                resize="none"
+                placeholder="输入需求描述或修改指令（点击右侧「发送」按钮提交）"
+              />
+              <el-button type="primary" :loading="streaming" style="height: 52px;" @click="handleSendChat()">
+                发送
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 中栏：PRD 文档编辑与预览 -->
+      <section class="middle-panel">
+        <MarkdownPane
+          :title="
+            activeModule
+              ? isActiveDirectory
+                ? `📁 目录概述 PRD：${activeModule.title}`
+                : `📄 页面 PRD：${activeModule.title}`
+              : `📋 全局产品大纲：${activeProject.name}`
+          "
+          :content="activeModule ? activeModule.prdMarkdown : activeProject.outlineMd"
+          :saving="savingPrd"
+          :streaming="streaming"
+          :show-sync-prototype="Boolean(activeModule && !isActiveDirectory)"
+          @save="handleSaveMarkdown"
+          @sync-prototype="handleSyncPrototypeFromPrd"
+        />
+      </section>
+
+      <!-- 右栏：一对一原型预览 -->
+      <section class="right-panel">
+        <PrototypePane
+          v-if="activeModule && !isActiveDirectory"
+          :html="activeModule.prototypeHtml"
+          @save="handleSavePrototypeHtml"
+        />
+        <div v-else-if="activeModule && isActiveDirectory" class="outline-proto-placeholder">
+          <div style="font-size: 36px; margin-bottom: 12px;">📁</div>
+          <h3>「{{ activeModule.title }}」是上级菜单目录</h3>
+          <p>
+            目录仅用于菜单归类，不直接生成原型画面。你可以点击左侧树上的 <b>+</b> 继续往下细分页面，或点选下级<b>叶子页面</b>查看与生成独立原型。
+          </p>
+        </div>
+        <div v-else class="outline-proto-placeholder">
+          <div style="font-size: 36px; margin-bottom: 12px;">🧩</div>
+          <h3>PRD 与原型一对一工作区</h3>
+          <p>
+            当前处于「<b>全局大纲</b>」视图。请在左侧模块树中点击任意叶子页面（或先让 AI 生成大纲），即可在此处实时预览并与 PRD 一一对应编辑。
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- 空状态 -->
+    <main v-else class="empty-workbench">
+      <el-empty description="还没有产品项目，点击下方按钮开始你的第一个产品设计">
+        <el-button type="primary" @click="projectDialogVisible = true">+ 创建第一个项目</el-button>
+      </el-empty>
+    </main>
+
+    <!-- 弹窗 -->
+    <AiConfigDialog v-model="aiDialogVisible" :configs="aiConfigs" @refresh="loadAiConfigs" />
+    <ProjectDialog v-model="projectDialogVisible" @created="handleProjectCreated" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { marked } from 'marked';
+import type { AiConfig, ChatMessage, Project, ProjectModule } from '@autoprd/shared';
+import { api } from './api/client';
+import AiConfigDialog from './components/AiConfigDialog.vue';
+import ProjectDialog from './components/ProjectDialog.vue';
+import MarkdownPane from './components/MarkdownPane.vue';
+import PrototypePane from './components/PrototypePane.vue';
+
+const aiConfigs = ref<AiConfig[]>([]);
+const activeAiConfigId = ref<string>('');
+const aiDialogVisible = ref(false);
+
+const projects = ref<Project[]>([]);
+const activeProjectId = ref<string>('');
+const activeProject = ref<Project | null>(null);
+const projectDialogVisible = ref(false);
+
+interface ModuleTreeNode extends ProjectModule {
+  children: ModuleTreeNode[];
+}
+
+const modules = ref<ProjectModule[]>([]);
+const activeModuleId = ref<string | null>(null);
+const activeModule = computed(() => modules.value.find((m) => m.id === activeModuleId.value) ?? null);
+const isActiveDirectory = computed(() =>
+  activeModuleId.value ? modules.value.some((m) => m.parentId === activeModuleId.value) : false
+);
+
+const moduleTree = computed<ModuleTreeNode[]>(() => {
+  const map = new Map<string, ModuleTreeNode>();
+  const roots: ModuleTreeNode[] = [];
+  for (const mod of modules.value) {
+    map.set(mod.id, { ...mod, children: [] });
+  }
+  for (const mod of modules.value) {
+    const node = map.get(mod.id)!;
+    if (mod.parentId && map.has(mod.parentId)) {
+      map.get(mod.parentId)!.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots;
+});
+
+const messages = ref<ChatMessage[]>([]);
+const chatInput = ref('');
+const streaming = ref(false);
+const streamingText = ref('');
+const savingPrd = ref(false);
+const chatScrollRef = ref<HTMLElement | null>(null);
+
+async function loadAiConfigs() {
+  aiConfigs.value = await api.listAiConfigs();
+  const def = aiConfigs.value.find((c) => c.isDefault) ?? aiConfigs.value[0];
+  if (def && !aiConfigs.value.some((c) => c.id === activeAiConfigId.value)) {
+    activeAiConfigId.value = def.id;
+  }
+}
+
+async function loadProjects() {
+  projects.value = await api.listProjects();
+  if (projects.value.length > 0 && !activeProjectId.value) {
+    activeProjectId.value = projects.value[0].id;
+    await loadProjectDetail(activeProjectId.value);
+  }
+}
+
+async function loadProjectDetail(projectId: string) {
+  const detail = await api.getProjectDetail(projectId);
+  activeProject.value = detail.project;
+  modules.value = detail.modules;
+  activeModuleId.value = null;
+  await loadMessages();
+}
+
+async function loadMessages() {
+  if (!activeProject.value) return;
+  messages.value = await api.listMessages(activeProject.value.id, activeModuleId.value);
+  scrollToBottom();
+}
+
+function scrollToBottom() {
+  nextTick(() => {
+    if (chatScrollRef.value) {
+      chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight;
+    }
+  });
+}
+
+async function handleProjectChange(id: string) {
+  await loadProjectDetail(id);
+}
+
+async function handleProjectCreated(project: Project) {
+  projects.value.unshift(project);
+  activeProjectId.value = project.id;
+  await loadProjectDetail(project.id);
+}
+
+async function handleDeleteProject() {
+  if (!activeProject.value) return;
+  await ElMessageBox.confirm(`确认删除项目「${activeProject.value.name}」吗？相关模块与对话将一并删除。`, '警告', {
+    type: 'warning',
+  });
+  await api.deleteProject(activeProject.value.id);
+  ElMessage.success('项目已删除');
+  activeProject.value = null;
+  activeProjectId.value = '';
+  modules.value = [];
+  await loadProjects();
+}
+
+async function selectModule(moduleId: string | null) {
+  activeModuleId.value = moduleId;
+  await loadMessages();
+}
+
+async function handleAddModule(parentId: string | null = null, parentTitle?: string) {
+  if (!activeProject.value) return;
+  const promptTitle = parentId ? `在「${parentTitle}」下新增子模块` : '新增根模块';
+  const { value } = await ElMessageBox.prompt('请输入模块/页面名称（例如：客户管理）', promptTitle, {
+    confirmButtonText: '创建',
+    cancelButtonText: '取消',
+  });
+  if (!value?.trim()) return;
+  const mod = await api.createModule(activeProject.value.id, {
+    parentId,
+    title: value.trim(),
+  });
+  modules.value.push(mod);
+  await selectModule(mod.id);
+}
+
+async function handleDeleteModule(mod: ProjectModule) {
+  const hasChild = modules.value.some((m) => m.parentId === mod.id);
+  const tip = hasChild
+    ? `确认删除目录「${mod.title}」及其下所有子模块吗？`
+    : `确认删除模块「${mod.title}」吗？`;
+  await ElMessageBox.confirm(tip, '提示', { type: 'warning' });
+  await api.deleteModule(mod.id);
+  if (activeProject.value) {
+    const detail = await api.getProjectDetail(activeProject.value.id);
+    modules.value = detail.modules;
+  }
+  if (activeModuleId.value && !modules.value.some((m) => m.id === activeModuleId.value)) {
+    await selectModule(null);
+  }
+}
+
+async function handleSaveMarkdown(val: string) {
+  if (!activeProject.value) return;
+  savingPrd.value = true;
+  try {
+    if (activeModule.value) {
+      const updated = await api.updateModule(activeModule.value.id, { prdMarkdown: val });
+      const idx = modules.value.findIndex((m) => m.id === updated.id);
+      if (idx !== -1) modules.value[idx] = updated;
+    } else {
+      activeProject.value = await api.updateProject(activeProject.value.id, { outlineMd: val });
+    }
+    ElMessage.success('已保存');
+  } finally {
+    savingPrd.value = false;
+  }
+}
+
+async function handleSavePrototypeHtml(html: string) {
+  if (!activeModule.value) return;
+  const updated = await api.updateModule(activeModule.value.id, { prototypeHtml: html });
+  const idx = modules.value.findIndex((m) => m.id === updated.id);
+  if (idx !== -1) modules.value[idx] = updated;
+  ElMessage.success('原型源码已保存');
+}
+
+async function handleClearChat() {
+  if (!activeProject.value) return;
+  await api.clearMessages(activeProject.value.id, activeModuleId.value);
+  messages.value = [];
+}
+
+function sendQuickPrompt(text: string) {
+  chatInput.value = text;
+  handleSendChat();
+}
+
+function handleSyncPrototypeFromPrd() {
+  if (!activeModule.value) return;
+  handleSendChat('请严格根据最新的 PRD 文档内容，同步更新右侧原型页面代码。', 'sync-prototype');
+}
+
+async function handleSendChat(
+  overridePrompt?: string,
+  mode: 'auto' | 'outline' | 'module' | 'sync-prototype' = 'auto'
+) {
+  const prompt = (overridePrompt ?? chatInput.value).trim();
+  if (!prompt || !activeProject.value || streaming.value) return;
+
+  if (!activeAiConfigId.value) {
+    ElMessage.warning('请先配置大模型服务');
+    aiDialogVisible.value = true;
+    return;
+  }
+
+  if (!overridePrompt) chatInput.value = '';
+
+  const tempUserMsg: ChatMessage = {
+    id: `temp-${Date.now()}`,
+    projectId: activeProject.value.id,
+    moduleId: activeModuleId.value,
+    role: 'user',
+    content: prompt,
+    createdAt: Date.now(),
+  };
+  messages.value.push(tempUserMsg);
+  streaming.value = true;
+  streamingText.value = '';
+  scrollToBottom();
+
+  try {
+    await api.streamChat(
+      {
+        projectId: activeProject.value.id,
+        moduleId: activeModuleId.value,
+        aiConfigId: activeAiConfigId.value,
+        prompt,
+        mode,
+      },
+      (ev) => {
+        if (ev.type === 'text') {
+          streamingText.value += ev.delta;
+          scrollToBottom();
+        } else if (ev.type === 'outline_updated') {
+          if (activeProject.value) activeProject.value.outlineMd = ev.outlineMd;
+          modules.value = ev.modules;
+          ElMessage.success('系统大纲与模块树已更新');
+        } else if (ev.type === 'prd_updated') {
+          const mod = modules.value.find((m) => m.id === ev.moduleId);
+          if (mod) mod.prdMarkdown = ev.prdMarkdown;
+          ElMessage.success('模块 PRD 已同步更新');
+        } else if (ev.type === 'prototype_updated') {
+          const mod = modules.value.find((m) => m.id === ev.moduleId);
+          if (mod) mod.prototypeHtml = ev.prototypeHtml;
+          ElMessage.success('模块原型页面已同步更新');
+        } else if (ev.type === 'done') {
+          messages.value.push(ev.message);
+        } else if (ev.type === 'error') {
+          ElMessage.error(`AI 生成出错：${ev.error}`);
+        }
+      }
+    );
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '对话请求失败');
+  } finally {
+    streaming.value = false;
+    streamingText.value = '';
+    scrollToBottom();
+  }
+}
+
+function formatStreamingDisplay(raw: string): string {
+  return raw
+    .replace(/<<<OUTLINE_JSON>>>[\s\S]*?(<<<END_OUTLINE_JSON>>>|$)/g, '\n> ⏳ 正在生成系统大纲与模块结构...\n')
+    .replace(/<<<PRD_MD>>>[\s\S]*?(<<<END_PRD_MD>>>|$)/g, '\n> ⏳ 正在编写 PRD 文档...\n')
+    .replace(/<<<PROTOTYPE_HTML>>>[\s\S]*?(<<<END_PROTOTYPE_HTML>>>|$)/g, '\n> ⏳ 正在构建原型页面代码...\n');
+}
+
+function renderMsg(content: string): string {
+  return marked.parse(content || '', { breaks: true }) as string;
+}
+
+function handleExportPrd() {
+  if (!activeProject.value) return;
+  window.open(`/api/projects/${activeProject.value.id}/export/prd`, '_blank');
+}
+
+function handleExportPrototype() {
+  if (!activeProject.value) return;
+  window.open(`/api/projects/${activeProject.value.id}/export/prototype`, '_blank');
+}
+
+onMounted(async () => {
+  await Promise.all([loadAiConfigs(), loadProjects()]);
+});
+</script>
+
+<style scoped>
+.workbench {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.topbar {
+  height: 52px;
+  padding: 0 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.topbar-left,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 16px;
+  color: #111827;
+  margin-right: 8px;
+}
+
+.main-grid {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.left-panel {
+  width: 360px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid #e5e7eb;
+  background: #fff;
+  overflow: hidden;
+}
+
+.module-section {
+  height: 36%;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid #e5e7eb;
+  overflow: hidden;
+}
+
+.chat-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.section-header {
+  height: 40px;
+  padding: 0 12px;
+  background: #fafafa;
+  border-bottom: 1px solid #f0f0f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #374151;
+  flex-shrink: 0;
+}
+
+.module-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.module-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #374151;
+  margin-bottom: 2px;
+  transition: background 0.15s;
+}
+
+.module-item:hover {
+  background: #f3f4f6;
+}
+
+.module-item.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.custom-module-tree {
+  background: transparent;
+}
+
+.custom-module-tree :deep(.el-tree-node__content) {
+  height: auto;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.tree-node-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #374151;
+  min-width: 0;
+}
+
+.tree-node-row.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.node-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.tree-node-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.tree-node-row:hover .tree-node-actions {
+  opacity: 1;
+}
+
+.module-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.module-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module-badges {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.badge {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-weight: 500;
+}
+
+.badge-dir {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.badge-prd {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.badge-proto {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #f9fafb;
+}
+
+.chat-empty {
+  font-size: 12.5px;
+  color: #6b7280;
+  line-height: 1.6;
+  padding: 12px;
+  background: #fff;
+  border: 1px dashed #d1d5db;
+  border-radius: 8px;
+}
+
+.chat-bubble {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  max-width: 100%;
+}
+
+.role-user {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  align-self: flex-end;
+}
+
+.role-assistant {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  align-self: flex-start;
+  width: 100%;
+}
+
+.bubble-role {
+  font-size: 11px;
+  color: #6b7280;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.chat-input-area {
+  padding: 8px 10px 10px;
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+  flex-shrink: 0;
+}
+
+.quick-actions {
+  margin-bottom: 6px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.input-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.middle-panel {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.right-panel {
+  flex: 1.15;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.outline-proto-placeholder {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  text-align: center;
+  background: #f8fafc;
+  color: #475569;
+}
+
+.outline-proto-placeholder h3 {
+  margin: 0 0 8px;
+  color: #1e293b;
+}
+
+.outline-proto-placeholder p {
+  max-width: 380px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.empty-workbench {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+</style>

@@ -1,0 +1,19 @@
+{
+  "name": "autoprd",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@autoprd/*\" dev",
+    "dev:server": "pnpm --filter @autoprd/server dev",
+    "dev:web": "pnpm --filter @autoprd/web dev",
+    "build": "pnpm --filter @autoprd/shared build && pnpm --filter @autoprd/server build && pnpm --filter @autoprd/web build"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

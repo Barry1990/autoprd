@@ -1,0 +1,174 @@
+<template>
+  <div class="proto-container">
+    <div class="proto-header">
+      <div class="proto-title">
+        <span>🖥️ 原型预览</span>
+        <el-tag v-if="dirty" type="warning" size="small">源码未保存</el-tag>
+      </div>
+      <div class="proto-actions">
+        <el-radio-group v-model="viewport" size="small">
+          <el-radio-button value="desktop">桌面端</el-radio-button>
+          <el-radio-button value="mobile">移动端</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" @click="showCode = !showCode">
+          {{ showCode ? '返回预览' : '查看源码' }}
+        </el-button>
+        <el-button v-if="showCode && dirty" size="small" type="primary" @click="$emit('save', draft)">
+          应用源码
+        </el-button>
+        <el-button size="small" :disabled="!html" @click="openInNewTab">新窗口</el-button>
+      </div>
+    </div>
+
+    <div class="proto-body">
+      <template v-if="showCode">
+        <textarea v-model="draft" class="code-editor" placeholder="原型 HTML 代码..." />
+      </template>
+      <template v-else>
+        <div v-if="!html" class="empty-proto">
+          <div style="font-size: 32px; margin-bottom: 10px;">🎨</div>
+          <div style="font-weight: 500; color: #374151; margin-bottom: 6px;">当前模块暂无原型画面</div>
+          <div style="font-size: 12px; color: #9ca3af;">
+            在左侧选中该模块并向 AI 发送需求（如“生成本模块的 PRD 和原型页面”），即可实时预览。
+          </div>
+        </div>
+        <div v-else class="iframe-stage" :class="`viewport-${viewport}`">
+          <iframe
+            class="proto-iframe"
+            sandbox="allow-scripts allow-forms allow-modals"
+            :srcdoc="html"
+          />
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+
+const props = defineProps<{
+  html: string;
+}>();
+
+defineEmits<{
+  (e: 'save', value: string): void;
+}>();
+
+const viewport = ref<'desktop' | 'mobile'>('desktop');
+const showCode = ref(false);
+const draft = ref(props.html);
+
+watch(
+  () => props.html,
+  (val) => {
+    draft.value = val;
+  }
+);
+
+const dirty = computed(() => draft.value !== props.html);
+
+function openInNewTab() {
+  if (!props.html) return;
+  const blob = new Blob([props.html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank');
+}
+</script>
+
+<style scoped>
+.proto-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #f1f5f9;
+}
+
+.proto-header {
+  height: 46px;
+  padding: 0 12px;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  background: #fafafa;
+}
+
+.proto-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.proto-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.proto-body {
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.empty-proto {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  text-align: center;
+}
+
+.iframe-stage {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  overflow: auto;
+  padding: 0;
+}
+
+.iframe-stage.viewport-mobile {
+  padding: 16px;
+}
+
+.proto-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #fff;
+}
+
+.viewport-mobile .proto-iframe {
+  width: 390px;
+  height: 100%;
+  border-radius: 16px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.12);
+  border: 6px solid #1e293b;
+}
+
+.code-editor {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  background: #1e293b;
+  color: #e2e8f0;
+}
+</style>
