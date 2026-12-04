@@ -20,6 +20,11 @@
       </div>
     </div>
 
+    <div v-if="runtimeError && !showCode" class="error-banner">
+      <span>⚠️ 原型运行异常：{{ runtimeError }}</span>
+      <el-button link type="danger" size="small" @click="runtimeError = ''">关闭</el-button>
+    </div>
+
     <div class="proto-body">
       <template v-if="showCode">
         <textarea v-model="draft" class="code-editor" placeholder="原型 HTML 代码..." />
@@ -29,14 +34,14 @@
           <div style="font-size: 32px; margin-bottom: 10px;">🎨</div>
           <div style="font-weight: 500; color: #374151; margin-bottom: 6px;">当前模块暂无原型画面</div>
           <div style="font-size: 12px; color: #9ca3af;">
-            在左侧选中该模块并向 AI 发送需求（如“生成本模块的 PRD 和原型页面”），即可实时预览。
+            在左侧选中该页面并向 AI 发送需求（如“生成 PRD 和独立原型”），即可实时预览。
           </div>
         </div>
         <div v-else class="iframe-stage" :class="`viewport-${viewport}`">
           <iframe
             class="proto-iframe"
-            sandbox="allow-scripts allow-forms allow-modals"
-            :srcdoc="html"
+            sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
+            :srcdoc="wrappedHtml"
           />
         </div>
       </template>
@@ -45,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const props = defineProps<{
   html: string;
@@ -58,15 +63,59 @@ defineEmits<{
 const viewport = ref<'desktop' | 'mobile'>('desktop');
 const showCode = ref(false);
 const draft = ref(props.html);
+const runtimeError = ref('');
 
 watch(
   () => props.html,
   (val) => {
     draft.value = val;
+    runtimeError.value = '';
   }
 );
 
 const dirty = computed(() => draft.value !== props.html);
+
+const errorHookScript = `<script>
+(function() {
+  function report(msg) {
+    window.parent.postMessage({ type: 'autoprd-proto-error', message: msg }, '*');
+  }
+  window.addEventListener('error', function(e) {
+    var detail = e.error && (e.error.stack || e.error.message);
+    var msg = detail || e.message || (e.target && e.target.src ? '资源加载失败: ' + e.target.src : '未知脚本错误');
+    report(msg);
+  }, true);
+  window.addEventListener('unhandledrejection', function(e) {
+    var msg = e.reason && e.reason.message ? e.reason.message : String(e.reason || 'Promise 异常');
+    report(msg);
+  });
+  var origErr = console.error;
+  console.error = function() {
+    origErr.apply(console, arguments);
+    var msg = Array.prototype.slice.call(arguments).map(function(a) {
+      return a instanceof Error ? (a.message || String(a)) : (typeof a === 'object' ? JSON.stringify(a) : String(a));
+    }).join(' ');
+    if (msg && msg.indexOf('[Vue warn]') === -1) report(msg);
+  };
+})();
+<\/script>`;
+
+const wrappedHtml = computed(() => {
+  if (!props.html) return '';
+  if (/<head[^>]*>/i.test(props.html)) {
+    return props.html.replace(/<head([^>]*)>/i, `<head$1>\n${errorHookScript}`);
+  }
+  return `${errorHookScript}\n${props.html}`;
+});
+
+function handleWindowMessage(ev: MessageEvent) {
+  if (ev.data && ev.data.type === 'autoprd-proto-error') {
+    runtimeError.value = ev.data.message;
+  }
+}
+
+onMounted(() => window.addEventListener('message', handleWindowMessage));
+onBeforeUnmount(() => window.removeEventListener('message', handleWindowMessage));
 
 function openInNewTab() {
   if (!props.html) return;
@@ -107,6 +156,18 @@ function openInNewTab() {
 .proto-actions {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.error-banner {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-bottom: 1px solid #fecaca;
+  padding: 6px 12px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 

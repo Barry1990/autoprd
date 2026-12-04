@@ -7,6 +7,8 @@ export interface ParsedAiBlocks {
   prototypeHtml: string | null;
 }
 
+const ALL_START_TAGS = ['<<<OUTLINE_JSON>>>', '<<<PRD_MD>>>', '<<<PROTOTYPE_HTML>>>'];
+
 function stripCodeFence(raw: string): string {
   let trimmed = raw.trim();
   const fenceMatch = trimmed.match(/^```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n```$/);
@@ -16,25 +18,43 @@ function stripCodeFence(raw: string): string {
   return trimmed;
 }
 
+function findBlockEnd(text: string, contentStart: number, endTag: string): { contentEnd: number; fullEnd: number } {
+  const exactEnd = text.indexOf(endTag, contentStart);
+  // 防止模型漏写或写错闭合标签时吞掉后续协议块（如 <<<>> 后紧跟 <<<PROTOTYPE_HTML>>>）
+  let nextStart = -1;
+  for (const tag of ALL_START_TAGS) {
+    const idx = text.indexOf(tag, contentStart);
+    if (idx !== -1 && (nextStart === -1 || idx < nextStart)) {
+      nextStart = idx;
+    }
+  }
+
+  if (exactEnd !== -1 && (nextStart === -1 || exactEnd < nextStart)) {
+    return { contentEnd: exactEnd, fullEnd: exactEnd + endTag.length };
+  }
+
+  if (nextStart !== -1) {
+    return { contentEnd: nextStart, fullEnd: nextStart };
+  }
+
+  return { contentEnd: text.length, fullEnd: text.length };
+}
+
 function extractBlock(text: string, startTag: string, endTag: string): string | null {
   const startIdx = text.indexOf(startTag);
   if (startIdx === -1) return null;
   const contentStart = startIdx + startTag.length;
-  const endIdx = text.indexOf(endTag, contentStart);
-  if (endIdx === -1) {
-    return text.slice(contentStart).trim();
-  }
-  return text.slice(contentStart, endIdx).trim();
+  const { contentEnd } = findBlockEnd(text, contentStart, endTag);
+  // 清理末尾可能误输出的 <<<>> 残余标记
+  return text.slice(contentStart, contentEnd).replace(/\n?<<<>>\s*$/g, '').trim();
 }
 
 function replaceBlock(text: string, startTag: string, endTag: string, replacement: string): string {
   const startIdx = text.indexOf(startTag);
   if (startIdx === -1) return text;
-  const endIdx = text.indexOf(endTag, startIdx + startTag.length);
-  if (endIdx === -1) {
-    return text.slice(0, startIdx) + replacement;
-  }
-  return text.slice(0, startIdx) + replacement + text.slice(endIdx + endTag.length);
+  const contentStart = startIdx + startTag.length;
+  const { fullEnd } = findBlockEnd(text, contentStart, endTag);
+  return text.slice(0, startIdx) + replacement + text.slice(fullEnd);
 }
 
 export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
@@ -65,7 +85,10 @@ export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
 
   const rawPrd = extractBlock(fullText, '<<<PRD_MD>>>', '<<<END_PRD_MD>>>');
   if (rawPrd) {
-    prdMarkdown = stripCodeFence(rawPrd);
+    let cleanedPrd = stripCodeFence(rawPrd);
+    // 兜底：若模型把整段 <!DOCTYPE html> 代码块写进了 PRD 末尾，剥离掉
+    cleanedPrd = cleanedPrd.replace(/\n*(?:<<<>>\s*\n*)?```html\s*\n<!DOCTYPE html[\s\S]*$/i, '').trim();
+    prdMarkdown = cleanedPrd;
     cleanText = replaceBlock(cleanText, '<<<PRD_MD>>>', '<<<END_PRD_MD>>>', '\n> ✅ 已同步更新模块 PRD 文档\n');
   }
 
