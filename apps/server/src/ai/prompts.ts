@@ -85,6 +85,46 @@ ${existingList}
 - <<<OUTLINE_JSON>>> 内部必须是合法的 JSON，不要包含注释。`;
 }
 
+export function buildSubmodulesSystemPrompt(
+  project: Project,
+  module: ProjectModule,
+  currentChildren: ProjectModule[],
+  ancestors: ProjectModule[] = []
+): string {
+  const hierarchyContext = formatHierarchyContext(project, module, ancestors, true);
+  const customPromptSection = formatProjectCustomPrompt(project);
+  const childrenList = currentChildren.length
+    ? currentChildren.map((c) => `- ${c.title}: ${c.summary || '暂无简介'}`).join('\n')
+    : '（暂无下级子菜单）';
+
+  return `你是一位资深互联网产品架构师，正在协助产品人员重新梳理并拆分【${project.name}】中【${module.title}】目录的子菜单页面结构。
+
+项目背景：${project.description || '无'}
+${hierarchyContext}
+当前目录简介：${module.summary || '无'}
+${customPromptSection}
+当前目录的概述 PRD：
+\`\`\`markdown
+${(module.prdMarkdown || '（暂无目录 PRD）').slice(0, 1200)}
+\`\`\`
+
+当前已有子菜单：
+${childrenList}
+
+重要约束（请严格遵守）：
+- 当前阶段**只负责拆解或重构「${module.title}」下的子菜单结构**，**严禁输出 <<<PRD_MD>>> 或 <<<PROTOTYPE_HTML>>>**。
+- 不要把整个菜单笼统地只拆成一个“XX管理”，请结合业务惯例拆分为颗粒度合理的具体功能页面（一般 3~8 个叶子页面，必要时可嵌套二级子目录）。
+- 如果需要确认业务边界，可先用 1 句话提问并附带 <<<QUESTION_JSON>>>；当意图明确或用户要求直接生成/重构时，直接输出如下协议块：
+<<<SUBMODULES_JSON>>>
+{
+  "modules": [
+    { "title": "子页面名称", "summary": "一句话职责描述" }
+  ]
+}
+<<<END_SUBMODULES_JSON>>>
+- <<<SUBMODULES_JSON>>> 内部必须是合法的 JSON，不要包含注释。`;
+}
+
 function getPrototypeTechInstruction(_techStack?: Project['techStack']): string {
   return `原型代码要求（Vue 3 + Element Plus 本地标准单页 HTML）：
 - 必须是完整、独立、可直接放入 <iframe srcdoc> 运行的 HTML5 文档。

@@ -194,15 +194,25 @@
               >
                 ✨ 生成大纲与模块
               </el-button>
-              <el-button
-                v-else-if="isActiveDirectory"
-                size="small"
-                plain
-                :disabled="streaming"
-                @click="sendQuickPrompt(`请为「${activeModule.title}」目录分组编写模块概述与业务边界 PRD。`)"
-              >
-                ✨ 生成目录概述 PRD
-              </el-button>
+              <template v-else-if="isActiveDirectory">
+                <el-button
+                  size="small"
+                  plain
+                  :disabled="streaming"
+                  @click="sendQuickPrompt(`请为「${activeModule.title}」目录分组编写模块概述与业务边界 PRD。`, 'prd')"
+                >
+                  ✨ 生成目录概述 PRD
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="streaming"
+                  @click="sendQuickPrompt(`请结合业务实际，为「${activeModule.title}」重新拆分并生成完整的子菜单页面结构（不要只用一个笼统的管理页面）。`, 'submodules')"
+                >
+                  🌳 拆分/重生成子菜单
+                </el-button>
+              </template>
               <template v-else>
                 <el-button
                   size="small"
@@ -232,6 +242,13 @@
                   ⚡ 一条龙
                 </el-button>
               </template>
+            </div>
+            <div v-if="activeModule && isActiveDirectory" class="mode-switch-row">
+              <span class="mode-label">对话模式：</span>
+              <el-radio-group v-model="dirChatMode" size="small" :disabled="streaming">
+                <el-radio-button value="prd">目录 PRD</el-radio-button>
+                <el-radio-button value="submodules">改子菜单</el-radio-button>
+              </el-radio-group>
             </div>
             <div v-if="activeModule && !isActiveDirectory" class="mode-switch-row">
               <span class="mode-label">对话模式：</span>
@@ -384,6 +401,7 @@ const moduleTree = computed<ModuleTreeNode[]>(() => {
 
 const messages = ref<ChatMessage[]>([]);
 const chatInput = ref('');
+const dirChatMode = ref<'prd' | 'submodules'>('prd');
 const leafChatMode = ref<'prd' | 'prototype-chat' | 'module'>('prd');
 const pendingQuestion = ref<QuestionPayload | null>(null);
 const streaming = ref(false);
@@ -393,7 +411,11 @@ const chatScrollRef = ref<HTMLElement | null>(null);
 
 const chatPlaceholder = computed(() => {
   if (!activeModule.value) return '描述产品目标、核心流程或模块调整想法（点击右侧「发送」提交）';
-  if (isActiveDirectory.value) return '描述该目录分组的业务边界或共性规则（点击右侧「发送」提交）';
+  if (isActiveDirectory.value) {
+    return dirChatMode.value === 'submodules'
+      ? '【改子菜单】输入拆分要求（如：拆成物料、计量单位、客户、供应商等 6 个子菜单）'
+      : '【目录 PRD】描述该目录分组的业务边界或共性规则（点击右侧「发送」提交）';
+  }
   if (leafChatMode.value === 'prd') return '【聊 PRD】输入需求细节或 PRD 修改意见（不会改动右侧原型）';
   if (leafChatMode.value === 'prototype-chat') return '【调原型】输入 UI/交互微调指令（仅修改右侧原型，不动 PRD）';
   return '【PRD+原型】输入需求，同步更新 PRD 与原型（推荐商用大模型）';
@@ -575,7 +597,12 @@ async function handleSendChat(
   mode?: ChatStreamRequest['mode']
 ) {
   const effectiveMode: ChatStreamRequest['mode'] =
-    mode ?? (activeModule.value && !isActiveDirectory.value ? leafChatMode.value : 'auto');
+    mode ??
+    (activeModule.value
+      ? isActiveDirectory.value
+        ? dirChatMode.value
+        : leafChatMode.value
+      : 'auto');
   const prompt = (overridePrompt ?? chatInput.value).trim();
   if (!prompt || !activeProject.value || streaming.value) return;
 
@@ -621,6 +648,9 @@ async function handleSendChat(
           if (activeProject.value) activeProject.value.outlineMd = ev.outlineMd;
           modules.value = ev.modules;
           ElMessage.success('系统大纲与模块树已更新');
+        } else if (ev.type === 'modules_updated') {
+          modules.value = ev.modules;
+          ElMessage.success('当前目录的子菜单结构已更新');
         } else if (ev.type === 'prd_updated') {
           const mod = modules.value.find((m) => m.id === ev.moduleId);
           if (mod) mod.prdMarkdown = ev.prdMarkdown;
@@ -657,6 +687,7 @@ function formatStreamingDisplay(raw: string): string {
   return raw
     .replace(/<<<QUESTION_JSON>>>[\s\S]*?(<<<END_QUESTION_JSON>>>|$)/g, '\n> ⏳ 正在整理关键确认问题...\n')
     .replace(/<<<OUTLINE_JSON>>>[\s\S]*?(<<<END_OUTLINE_JSON>>>|$)/g, '\n> ⏳ 正在生成系统大纲与模块结构...\n')
+    .replace(/<<<SUBMODULES_JSON>>>[\s\S]*?(<<<END_SUBMODULES_JSON>>>|$)/g, '\n> ⏳ 正在重新拆分当前目录的子菜单结构...\n')
     .replace(/<<<PRD_MD>>>[\s\S]*?(<<<END_PRD_MD>>>|$)/g, '\n> ⏳ 正在编写 PRD 文档...\n')
     .replace(/<<<PROTOTYPE_HTML>>>[\s\S]*?(<<<END_PROTOTYPE_HTML>>>|$)/g, '\n> ⏳ 正在构建原型页面代码...\n');
 }

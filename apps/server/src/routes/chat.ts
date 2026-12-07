@@ -7,6 +7,7 @@ import {
   buildOutlineSystemPrompt,
   buildPrdSystemPrompt,
   buildPrototypeSystemPrompt,
+  buildSubmodulesSystemPrompt,
 } from '../ai/prompts.js';
 import { parseAiResponseBlocks } from '../ai/parser.js';
 
@@ -54,14 +55,16 @@ export async function chatRoutes(app: FastifyInstance) {
       }
     }
 
-    const effectiveMode: 'outline' | 'prd' | 'sync-prototype' | 'prototype-chat' | 'module' =
+    const effectiveMode: 'outline' | 'submodules' | 'prd' | 'sync-prototype' | 'prototype-chat' | 'module' =
       !activeModule || mode === 'outline'
         ? 'outline'
-        : isDirectory
-          ? 'prd'
-          : mode === 'auto'
+        : mode === 'submodules'
+          ? 'submodules'
+          : isDirectory
             ? 'prd'
-            : mode;
+            : mode === 'auto'
+              ? 'prd'
+              : mode;
 
     let systemPrompt = '';
     let historyLimit = 8;
@@ -69,6 +72,10 @@ export async function chatRoutes(app: FastifyInstance) {
     if (effectiveMode === 'outline') {
       systemPrompt = buildOutlineSystemPrompt(project, projectModules);
       historyLimit = 10;
+    } else if (effectiveMode === 'submodules') {
+      const currentChildren = projectModules.filter((m) => m.parentId === activeModule!.id);
+      systemPrompt = buildSubmodulesSystemPrompt(project, activeModule!, currentChildren, ancestors);
+      historyLimit = 6;
     } else if (effectiveMode === 'prd') {
       systemPrompt = buildPrdSystemPrompt(project, activeModule!, isDirectory, ancestors);
       historyLimit = 8;
@@ -134,6 +141,14 @@ export async function chatRoutes(app: FastifyInstance) {
         sendSse(reply.raw, {
           type: 'outline_updated',
           outlineMd: parsed.outline.outlineMd || project.outlineMd,
+          modules: syncedModules,
+        });
+      }
+
+      if (activeModule && parsed.submodules && effectiveMode === 'submodules') {
+        const syncedModules = moduleRepo.syncChildren(projectId, activeModule.id, parsed.submodules);
+        sendSse(reply.raw, {
+          type: 'modules_updated',
           modules: syncedModules,
         });
       }

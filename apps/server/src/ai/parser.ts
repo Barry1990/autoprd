@@ -1,14 +1,21 @@
-import type { OutlinePayload, QuestionPayload } from '@autoprd/shared';
+import type { OutlineModuleSeed, OutlinePayload, QuestionPayload } from '@autoprd/shared';
 
 export interface ParsedAiBlocks {
   cleanText: string;
   question: QuestionPayload | null;
   outline: OutlinePayload | null;
+  submodules: OutlineModuleSeed[] | null;
   prdMarkdown: string | null;
   prototypeHtml: string | null;
 }
 
-const ALL_START_TAGS = ['<<<QUESTION_JSON>>>', '<<<OUTLINE_JSON>>>', '<<<PRD_MD>>>', '<<<PROTOTYPE_HTML>>>'];
+const ALL_START_TAGS = [
+  '<<<QUESTION_JSON>>>',
+  '<<<OUTLINE_JSON>>>',
+  '<<<SUBMODULES_JSON>>>',
+  '<<<PRD_MD>>>',
+  '<<<PROTOTYPE_HTML>>>',
+];
 
 function stripCodeFence(raw: string): string {
   let trimmed = raw.trim();
@@ -62,6 +69,7 @@ export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
   let cleanText = fullText;
   let question: QuestionPayload | null = null;
   let outline: OutlinePayload | null = null;
+  let submodules: OutlineModuleSeed[] | null = null;
   let prdMarkdown: string | null = null;
   let prototypeHtml: string | null = null;
 
@@ -106,6 +114,20 @@ export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
     cleanText = replaceBlock(cleanText, '<<<OUTLINE_JSON>>>', '<<<END_OUTLINE_JSON>>>', '\n> ✅ 已更新系统大纲与模块结构\n');
   }
 
+  const rawSubmodules = extractBlock(fullText, '<<<SUBMODULES_JSON>>>', '<<<END_SUBMODULES_JSON>>>');
+  if (rawSubmodules) {
+    try {
+      const parsed = JSON.parse(stripCodeFence(rawSubmodules)) as { modules?: OutlineModuleSeed[] } | OutlineModuleSeed[];
+      const list = Array.isArray(parsed) ? parsed : parsed?.modules;
+      if (Array.isArray(list)) {
+        submodules = list;
+      }
+    } catch {
+      // JSON 解析失败时保留 null
+    }
+    cleanText = replaceBlock(cleanText, '<<<SUBMODULES_JSON>>>', '<<<END_SUBMODULES_JSON>>>', '\n> ✅ 已重新生成当前目录的子菜单结构\n');
+  }
+
   const rawPrd = extractBlock(fullText, '<<<PRD_MD>>>', '<<<END_PRD_MD>>>');
   if (rawPrd) {
     let cleanedPrd = stripCodeFence(rawPrd);
@@ -125,6 +147,7 @@ export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
     cleanText: cleanText.trim(),
     question,
     outline,
+    submodules,
     prdMarkdown,
     prototypeHtml,
   };

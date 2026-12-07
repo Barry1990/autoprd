@@ -356,6 +356,94 @@ export const moduleRepo = {
 
     return this.listByProject(projectId);
   },
+
+  /** 针对指定目录重新生成/同步子树结构（保留同名子节点的 PRD 与原型，移除不在新结构中的旧子节点） */
+  syncChildren(projectId: string, parentModuleId: string, seeds: OutlineModuleSeed[]): ProjectModule[] {
+    const allModules = this.listByProject(projectId);
+    const byParent = new Map<string, ProjectModule[]>();
+    for (const m of allModules) {
+      if (m.parentId) {
+        const list = byParent.get(m.parentId) ?? [];
+        list.push(m);
+        byParent.set(m.parentId, list);
+      }
+    }
+
+    const oldDescendants: ProjectModule[] = [];
+    const queue = [parentModuleId];
+    const visited = new Set<string>([parentModuleId]);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const child of byParent.get(cur) ?? []) {
+        if (!visited.has(child.id)) {
+          visited.add(child.id);
+          oldDescendants.push(child);
+          queue.push(child.id);
+        }
+      }
+    }
+
+    const byTitle = new Map(oldDescendants.map((m) => [m.title, m]));
+    const keptIds = new Set<string>();
+    const now = Date.now();
+    let order = 0;
+
+    const upsertChild = (seed: OutlineModuleSeed, parentId: string) => {
+      if (!seed || typeof seed !== 'object') return;
+      const rawTitle = seed.title ?? (seed as unknown as { name?: unknown }).name;
+      const title = typeof rawTitle === 'string' ? rawTitle.trim() : String(rawTitle ?? '').trim();
+      if (!title) return;
+
+      const summary = typeof seed.summary === 'string' ? seed.summary : '';
+      const existing = byTitle.get(title);
+      let currentId: string;
+      if (existing && !keptIds.has(existing.id)) {
+        currentId = existing.id;
+        keptIds.add(currentId);
+        db.prepare('UPDATE modules SET parent_id = ?, summary = ?, sort_order = ?, updated_at = ? WHERE id = ?').run(
+          parentId,
+          summary || existing.summary,
+          order++,
+          now,
+          currentId
+        );
+      } else {
+        currentId = crypto.randomUUID();
+        keptIds.add(currentId);
+        const initialPrd = `# ${title}\n\n> ${summary || '待补充模块需求描述'}\n`;
+        db.prepare(
+          `INSERT INTO modules (id, project_id, parent_id, title, summary, sort_order, prd_markdown, prototype_html, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(currentId, projectId, parentId, title, summary, order++, initialPrd, '', now);
+      }
+
+      if (Array.isArray(seed.children) && seed.children.length) {
+        for (const child of seed.children) {
+          upsertChild(child, currentId);
+        }
+      }
+    };
+
+    db.exec('BEGIN');
+    try {
+      for (const seed of seeds) {
+        upsertChild(seed, parentModuleId);
+      }
+      const delStmt = db.prepare('DELETE FROM modules WHERE id = ?');
+      for (const old of oldDescendants) {
+        if (!keptIds.has(old.id)) {
+          delStmt.run(old.id);
+        }
+      }
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.listByProject(projectId);
+  },
 };
 
 export const messageRepo = {
