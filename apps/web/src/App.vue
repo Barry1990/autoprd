@@ -21,6 +21,15 @@
         <el-button
           v-if="activeProject"
           size="small"
+          :type="activeProject.customPrompt?.trim() ? 'primary' : 'default'"
+          plain
+          @click="openProjectPromptDialog"
+        >
+          📝 项目提示词
+        </el-button>
+        <el-button
+          v-if="activeProject"
+          size="small"
           type="danger"
           plain
           @click="handleDeleteProject"
@@ -144,6 +153,33 @@
             <div v-if="streaming" class="chat-bubble role-assistant">
               <div class="bubble-role">AI 助手（生成中...）</div>
               <div class="bubble-content md-body" v-html="renderMsg(formatStreamingDisplay(streamingText))" />
+            </div>
+
+            <div v-if="pendingQuestion && !streaming" class="question-card">
+              <div class="question-title">❓ {{ pendingQuestion.question }}</div>
+              <div v-if="pendingQuestion.options.length" class="question-options">
+                <el-button
+                  v-for="(opt, idx) in pendingQuestion.options"
+                  :key="idx"
+                  size="small"
+                  plain
+                  type="primary"
+                  class="question-opt-btn"
+                  @click="answerPendingQuestion(opt)"
+                >
+                  {{ opt }}
+                </el-button>
+              </div>
+              <div class="question-footer">
+                <el-button
+                  size="small"
+                  link
+                  type="info"
+                  @click="answerPendingQuestion('不再追问，请直接按行业标准逻辑生成完整结果。')"
+                >
+                  ⚡ 跳过追问，按行业标准直接生成
+                </el-button>
+              </div>
             </div>
           </div>
 
@@ -274,6 +310,24 @@
     <!-- 弹窗 -->
     <AiConfigDialog v-model="aiDialogVisible" :configs="aiConfigs" @refresh="loadAiConfigs" />
     <ProjectDialog v-model="projectDialogVisible" @created="handleProjectCreated" />
+    <el-dialog v-model="projectPromptDialogVisible" title="项目全局提示词与规范" width="580px" destroy-on-close>
+      <div style="font-size: 12.5px; color: #6b7280; margin-bottom: 10px; line-height: 1.5;">
+        此处配置的内容会自动注入到当前项目的<b>大纲梳理、目录 PRD、页面 PRD、原型生成与微调</b>全流程中，适合填写行业术语、计量/金额规则、权限口径或交互风格偏好。
+      </div>
+      <el-input
+        v-model="projectPromptDraft"
+        type="textarea"
+        :rows="7"
+        placeholder="例如：
+1. 所有重量单位统一为「吨（t）」，保留两位小数；金额单位为「元」。
+2. 涉及磅单/结算单据必须支持「草稿 / 已审核 / 已作废」状态。
+3. 表格默认提供导出按钮，删除操作需二次确认。"
+      />
+      <template #footer>
+        <el-button @click="projectPromptDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingProjectPrompt" @click="handleSaveProjectPrompt">保存配置</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -281,7 +335,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { marked } from 'marked';
-import type { AiConfig, ChatMessage, ChatStreamRequest, Project, ProjectModule } from '@autoprd/shared';
+import type { AiConfig, ChatMessage, ChatStreamRequest, Project, ProjectModule, QuestionPayload } from '@autoprd/shared';
 import { api } from './api/client';
 import AiConfigDialog from './components/AiConfigDialog.vue';
 import ProjectDialog from './components/ProjectDialog.vue';
@@ -296,6 +350,9 @@ const projects = ref<Project[]>([]);
 const activeProjectId = ref<string>('');
 const activeProject = ref<Project | null>(null);
 const projectDialogVisible = ref(false);
+const projectPromptDialogVisible = ref(false);
+const projectPromptDraft = ref('');
+const savingProjectPrompt = ref(false);
 
 interface ModuleTreeNode extends ProjectModule {
   children: ModuleTreeNode[];
@@ -328,6 +385,7 @@ const moduleTree = computed<ModuleTreeNode[]>(() => {
 const messages = ref<ChatMessage[]>([]);
 const chatInput = ref('');
 const leafChatMode = ref<'prd' | 'prototype-chat' | 'module'>('prd');
+const pendingQuestion = ref<QuestionPayload | null>(null);
 const streaming = ref(false);
 const streamingText = ref('');
 const savingPrd = ref(false);
@@ -404,6 +462,7 @@ async function handleDeleteProject() {
 
 async function selectModule(moduleId: string | null) {
   activeModuleId.value = moduleId;
+  pendingQuestion.value = null;
   await loadMessages();
 }
 
@@ -436,6 +495,29 @@ async function handleDeleteModule(mod: ProjectModule) {
   }
   if (activeModuleId.value && !modules.value.some((m) => m.id === activeModuleId.value)) {
     await selectModule(null);
+  }
+}
+
+function openProjectPromptDialog() {
+  if (!activeProject.value) return;
+  projectPromptDraft.value = activeProject.value.customPrompt || '';
+  projectPromptDialogVisible.value = true;
+}
+
+async function handleSaveProjectPrompt() {
+  if (!activeProject.value) return;
+  savingProjectPrompt.value = true;
+  try {
+    const updated = await api.updateProject(activeProject.value.id, {
+      customPrompt: projectPromptDraft.value.trim(),
+    });
+    activeProject.value = updated;
+    const idx = projects.value.findIndex((p) => p.id === updated.id);
+    if (idx !== -1) projects.value[idx] = updated;
+    projectPromptDialogVisible.value = false;
+    ElMessage.success('项目全局提示词已保存');
+  } finally {
+    savingProjectPrompt.value = false;
   }
 }
 
@@ -475,6 +557,11 @@ function sendQuickPrompt(text: string, mode?: ChatStreamRequest['mode']) {
   handleSendChat(undefined, mode);
 }
 
+function answerPendingQuestion(answer: string) {
+  pendingQuestion.value = null;
+  handleSendChat(answer);
+}
+
 async function handleSyncPrototypeFromPrd(latestContent?: string) {
   if (!activeModule.value) return;
   if (latestContent !== undefined) {
@@ -499,6 +586,7 @@ async function handleSendChat(
   }
 
   if (!overridePrompt) chatInput.value = '';
+  pendingQuestion.value = null;
 
   const tempUserMsg: ChatMessage = {
     id: `temp-${Date.now()}`,
@@ -526,6 +614,9 @@ async function handleSendChat(
         if (ev.type === 'text') {
           streamingText.value += ev.delta;
           scrollToBottom();
+        } else if (ev.type === 'question') {
+          pendingQuestion.value = ev.question;
+          scrollToBottom();
         } else if (ev.type === 'outline_updated') {
           if (activeProject.value) activeProject.value.outlineMd = ev.outlineMd;
           modules.value = ev.modules;
@@ -542,6 +633,14 @@ async function handleSendChat(
           messages.value.push(ev.message);
         } else if (ev.type === 'error') {
           ElMessage.error(`AI 生成出错：${ev.error}`);
+          messages.value.push({
+            id: `err-${Date.now()}`,
+            projectId: activeProject.value!.id,
+            moduleId: activeModuleId.value,
+            role: 'assistant',
+            content: `⚠️ 生成过程中出现异常：${ev.error}`,
+            createdAt: Date.now(),
+          });
         }
       }
     );
@@ -556,6 +655,7 @@ async function handleSendChat(
 
 function formatStreamingDisplay(raw: string): string {
   return raw
+    .replace(/<<<QUESTION_JSON>>>[\s\S]*?(<<<END_QUESTION_JSON>>>|$)/g, '\n> ⏳ 正在整理关键确认问题...\n')
     .replace(/<<<OUTLINE_JSON>>>[\s\S]*?(<<<END_OUTLINE_JSON>>>|$)/g, '\n> ⏳ 正在生成系统大纲与模块结构...\n')
     .replace(/<<<PRD_MD>>>[\s\S]*?(<<<END_PRD_MD>>>|$)/g, '\n> ⏳ 正在编写 PRD 文档...\n')
     .replace(/<<<PROTOTYPE_HTML>>>[\s\S]*?(<<<END_PROTOTYPE_HTML>>>|$)/g, '\n> ⏳ 正在构建原型页面代码...\n');
@@ -822,6 +922,44 @@ onMounted(async () => {
   color: #6b7280;
   margin-bottom: 4px;
   font-weight: 600;
+}
+
+.question-card {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.question-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e40af;
+  line-height: 1.4;
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.question-opt-btn {
+  margin-left: 0 !important;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  padding: 6px 10px;
+  line-height: 1.4;
+}
+
+.question-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .chat-input-area {

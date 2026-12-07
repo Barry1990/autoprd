@@ -1,13 +1,14 @@
-import type { OutlinePayload } from '@autoprd/shared';
+import type { OutlinePayload, QuestionPayload } from '@autoprd/shared';
 
 export interface ParsedAiBlocks {
   cleanText: string;
+  question: QuestionPayload | null;
   outline: OutlinePayload | null;
   prdMarkdown: string | null;
   prototypeHtml: string | null;
 }
 
-const ALL_START_TAGS = ['<<<OUTLINE_JSON>>>', '<<<PRD_MD>>>', '<<<PROTOTYPE_HTML>>>'];
+const ALL_START_TAGS = ['<<<QUESTION_JSON>>>', '<<<OUTLINE_JSON>>>', '<<<PRD_MD>>>', '<<<PROTOTYPE_HTML>>>'];
 
 function stripCodeFence(raw: string): string {
   let trimmed = raw.trim();
@@ -59,9 +60,31 @@ function replaceBlock(text: string, startTag: string, endTag: string, replacemen
 
 export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
   let cleanText = fullText;
+  let question: QuestionPayload | null = null;
   let outline: OutlinePayload | null = null;
   let prdMarkdown: string | null = null;
   let prototypeHtml: string | null = null;
+
+  const rawQuestion = extractBlock(fullText, '<<<QUESTION_JSON>>>', '<<<END_QUESTION_JSON>>>');
+  if (rawQuestion) {
+    let qReplacement = '';
+    try {
+      const parsed = JSON.parse(stripCodeFence(rawQuestion)) as Partial<QuestionPayload>;
+      if (parsed && typeof parsed.question === 'string' && parsed.question.trim()) {
+        const options = Array.isArray(parsed.options)
+          ? parsed.options.map((o) => String(o).trim()).filter(Boolean)
+          : [];
+        question = {
+          question: parsed.question.trim(),
+          options,
+        };
+        qReplacement = `\n**❓ ${question.question}**\n`;
+      }
+    } catch {
+      // JSON 解析失败时保留 null
+    }
+    cleanText = replaceBlock(cleanText, '<<<QUESTION_JSON>>>', '<<<END_QUESTION_JSON>>>', qReplacement);
+  }
 
   const rawOutline = extractBlock(fullText, '<<<OUTLINE_JSON>>>', '<<<END_OUTLINE_JSON>>>');
   if (rawOutline) {
@@ -100,6 +123,7 @@ export function parseAiResponseBlocks(fullText: string): ParsedAiBlocks {
 
   return {
     cleanText: cleanText.trim(),
+    question,
     outline,
     prdMarkdown,
     prototypeHtml,

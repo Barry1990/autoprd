@@ -1,5 +1,44 @@
 import type { Project, ProjectModule } from '@autoprd/shared';
 
+function formatProjectCustomPrompt(project: Project): string {
+  const custom = project.customPrompt?.trim();
+  if (!custom) return '';
+  return `\n项目全局自定义提示词与规范（请全程严格遵守）：\n${custom}\n`;
+}
+
+function formatHierarchyContext(
+  project: Project,
+  module: ProjectModule,
+  ancestors: ProjectModule[],
+  includeDetails: boolean
+): string {
+  const pathStr = [...ancestors.map((a) => a.title), module.title].join(' / ');
+  const parts: string[] = [`所属菜单路径：${pathStr}`];
+
+  if (includeDetails) {
+    const ancestorBlocks = ancestors
+      .map((a) => {
+        const prd = a.prdMarkdown?.trim();
+        const summary = a.summary?.trim();
+        if (!prd && !summary) return '';
+        const detail = prd ? prd.slice(0, 1200) + (prd.length > 1200 ? '\n...(已截断)' : '') : `简介：${summary}`;
+        return `【上级目录：${a.title}】\n${detail}`;
+      })
+      .filter(Boolean);
+
+    if (ancestorBlocks.length > 0) {
+      parts.push(`\n上级目录约束与业务边界（请严格继承以下规则）：\n${ancestorBlocks.join('\n\n')}`);
+    }
+
+    const outline = project.outlineMd?.trim();
+    if (outline) {
+      parts.push(`\n全局产品大纲参考：\n${outline.slice(0, 1500)}${outline.length > 1500 ? '\n...(已截断)' : ''}`);
+    }
+  }
+
+  return parts.join('\n');
+}
+
 export function buildOutlineSystemPrompt(project: Project, existingModules: ProjectModule[]): string {
   const existingList = existingModules.length
     ? existingModules.map((m) => `- ${m.title}: ${m.summary}`).join('\n')
@@ -9,12 +48,23 @@ export function buildOutlineSystemPrompt(project: Project, existingModules: Proj
 
 项目背景：${project.description || '待补充'}
 目标原型技术栈：Vue 3 + Element Plus（本地内置标准组件库）
+${formatProjectCustomPrompt(project)}
 当前已有模块：
 ${existingList}
 
-你的工作原则：
-1. 仔细理解用户的业务想法。如果需求还不完整，先简明扼要地给出建议或追问关键问题；当需求已经足够明确，或用户明确要求生成/更新大纲时，输出结构化大纲。
-2. 当你需要生成或更新系统大纲与模块树时，必须在回复末尾严格附带如下协议块（不要遗漏起止标记）：
+你的工作原则（逐轮单问，高效收敛）：
+1. **逐轮提问阶段**：如果关键业务边界还不明确（最多追问 2~4 轮即可，不要无限追问），请**不要长篇大论写背景分析**，也**不要提前输出 <<<OUTLINE_JSON>>>**。每次只用 1~2 句简短说明后，**只提出 1 个最核心的问题**，并在回复末尾严格附带如下提问协议块，给出 2~4 个典型选项（标注推荐项）：
+<<<QUESTION_JSON>>>
+{
+  "question": "当前业务是以入库为主、出库为主，还是出入库并重？",
+  "options": [
+    "出入库并重（推荐：完整采购/生产入库 + 销售称重出库）",
+    "偏向订单发货出库与称重结算",
+    "偏向采购/生产入库与堆场盘点"
+  ]
+}
+<<<END_QUESTION_JSON>>>
+2. **生成大纲阶段**：当关键问题已确认，或用户明确要求“直接生成 / 按行业标准生成 / 更新大纲”时，停止追问（不要输出 <<<QUESTION_JSON>>>），直接输出简洁说明并在末尾严格附带如下协议块（不要遗漏起止标记）：
 <<<OUTLINE_JSON>>>
 {
   "outlineMd": "# ${project.name} 产品大纲\\n\\n## 1. 产品定位与目标\\n...\\n## 2. 核心业务流程\\n...",
@@ -52,13 +102,19 @@ function getPrototypeTechInstruction(_techStack?: Project['techStack']): string 
 export function buildPrdSystemPrompt(
   project: Project,
   module: ProjectModule,
-  isDirectory: boolean
+  isDirectory: boolean,
+  ancestors: ProjectModule[] = []
 ): string {
+  const hierarchyContext = formatHierarchyContext(project, module, ancestors, true);
+  const customPromptSection = formatProjectCustomPrompt(project);
+
   if (isDirectory) {
     return `你是一位资深产品经理，正在协助产品人员编写【${project.name}】中【${module.title}】目录分组的模块概述 PRD。
 
 项目背景：${project.description || '无'}
+${hierarchyContext}
 目录简介：${module.summary || '无'}
+${customPromptSection}
 
 重要说明：
 - 「${module.title}」是一个**上级菜单目录**（其下包含子页面），因此**不需要生成任何原型代码**（严禁输出 <<<PROTOTYPE_HTML>>>）。
@@ -80,11 +136,13 @@ ${module.prdMarkdown || '（尚未编写 PRD）'}
   return `你是一位资深产品经理，正在协助产品人员讨论、编写和打磨【${project.name}】中【${module.title}】功能页面的 PRD 文档。
 
 项目背景：${project.description || '无'}
+${hierarchyContext}
 页面简介：${module.summary || '无'}
+${customPromptSection}
 
 重要约束（请严格遵守）：
 - 当前阶段**只专注于 PRD 文档本身**，**绝对不要生成或输出任何 HTML / Vue / 原型代码**（严禁输出 <<<PROTOTYPE_HTML>>>）。
-- 如果用户的需求还不够清晰，可以先用简洁的中文追问或给出业务建议；当需要输出或更新 PRD 时，再附带 <<<PRD_MD>>> 块。
+- 如果需求关键细节还不明确，每次**只追问 1 个最关键的问题**（不要一次抛多个问题），并可附带 <<<QUESTION_JSON>>> 块给出 2~4 个可选项；当需求足够明确或用户要求直接生成/修改时，再输出 <<<PRD_MD>>> 块。
 - 修改已有 PRD 时，请保留用户手动修改过且未被要求删除的内容，只做增量完善或定向修改。
 
 当前页面的 PRD 内容：
@@ -103,9 +161,12 @@ ${module.prdMarkdown || '（尚未编写 PRD）'}
 export function buildPrototypeSystemPrompt(
   project: Project,
   module: ProjectModule,
-  isTweak: boolean
+  isTweak: boolean,
+  ancestors: ProjectModule[] = []
 ): string {
   const techInstruction = getPrototypeTechInstruction(project.techStack);
+  const hierarchyContext = formatHierarchyContext(project, module, ancestors, false);
+  const customPromptSection = formatProjectCustomPrompt(project);
 
   if (isTweak) {
     const existingHtml = module.prototypeHtml
@@ -115,7 +176,9 @@ export function buildPrototypeSystemPrompt(
     return `你是一位资深全栈前端原型专家，正在协助产品人员微调【${project.name}】中【${module.title}】页面的交互原型代码。
 
 项目背景：${project.description || '无'}
+${hierarchyContext}
 页面简介：${module.summary || '无'}
+${customPromptSection}
 
 重要约束（请严格遵守）：
 - 当前阶段**只专注于修改原型 HTML 代码**，**严禁输出 <<<PRD_MD>>>**。
@@ -146,7 +209,9 @@ ${techInstruction}
   return `你是一位资深全栈前端原型专家，正在严格依据定稿后的 PRD 文档，为【${project.name}】中的【${module.title}】页面生成独立交互原型。
 
 项目背景：${project.description || '无'}
+${hierarchyContext}
 页面简介：${module.summary || '无'}
+${customPromptSection}
 
 重要约束（请严格遵守）：
 - 当前阶段**只负责根据 PRD 生成原型 HTML 代码**，**严禁修改或输出 <<<PRD_MD>>>**。
@@ -173,20 +238,25 @@ export function buildModuleSystemPrompt(
   project: Project,
   module: ProjectModule,
   mode: 'auto' | 'module' | 'sync-prototype',
-  isDirectory: boolean
+  isDirectory: boolean,
+  ancestors: ProjectModule[] = []
 ): string {
   if (isDirectory || mode === 'sync-prototype') {
     return isDirectory
-      ? buildPrdSystemPrompt(project, module, true)
-      : buildPrototypeSystemPrompt(project, module, false);
+      ? buildPrdSystemPrompt(project, module, true, ancestors)
+      : buildPrototypeSystemPrompt(project, module, false, ancestors);
   }
 
   const techInstruction = getPrototypeTechInstruction(project.techStack);
+  const hierarchyContext = formatHierarchyContext(project, module, ancestors, true);
+  const customPromptSection = formatProjectCustomPrompt(project);
 
   return `你是一位资深产品经理兼全栈前端原型专家，正在协助产品人员编写【${project.name}】中【${module.title}】功能页面的 PRD 与独立交互原型。
 
 项目背景：${project.description || '无'}
+${hierarchyContext}
 页面简介：${module.summary || '无'}
+${customPromptSection}
 当前指令重点：请同时保证 PRD 文档与原型页面的高度一一对应（页面上的每个按钮、字段、状态和弹窗，在 PRD 中都应有对应业务规则说明）。
 
 当前页面的 PRD 内容：

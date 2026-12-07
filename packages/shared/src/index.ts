@@ -32,6 +32,7 @@ export interface Project {
   description: string;
   techStack: PrototypeTechStack;
   outlineMd: string;
+  customPrompt: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -40,6 +41,7 @@ export interface CreateProjectDto {
   name: string;
   description?: string;
   techStack?: PrototypeTechStack;
+  customPrompt?: string;
 }
 
 export interface UpdateProjectDto {
@@ -47,6 +49,7 @@ export interface UpdateProjectDto {
   description?: string;
   techStack?: PrototypeTechStack;
   outlineMd?: string;
+  customPrompt?: string;
 }
 
 export interface ProjectModule {
@@ -107,9 +110,15 @@ export interface OutlinePayload {
   modules: OutlineModuleSeed[];
 }
 
+export interface QuestionPayload {
+  question: string;
+  options: string[];
+}
+
 /** 后端通过 SSE 推送给前端的事件类型 */
 export type ChatSseEvent =
   | { type: 'text'; delta: string }
+  | { type: 'question'; question: QuestionPayload }
   | { type: 'outline_updated'; outlineMd: string; modules: ProjectModule[] }
   | { type: 'prd_updated'; moduleId: string; prdMarkdown: string }
   | { type: 'prototype_updated'; moduleId: string; prototypeHtml: string }

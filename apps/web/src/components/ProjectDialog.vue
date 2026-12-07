@@ -15,6 +15,14 @@
       <el-form-item label="原型规范">
         <el-tag type="info" effect="plain">Vue 3 + Element Plus（本地内置组件库）</el-tag>
       </el-form-item>
+      <el-form-item label="全局提示词">
+        <el-input
+          v-model="form.customPrompt"
+          type="textarea"
+          :rows="3"
+          placeholder="可选：填写全项目通用的业务术语、权限原则、字段规范或原型风格要求..."
+        />
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
@@ -40,10 +48,11 @@ watch(() => props.modelValue, (v) => (visible.value = v));
 watch(visible, (v) => emit('update:modelValue', v));
 
 const submitting = ref(false);
-const form = reactive<{ name: string; description: string; techStack: PrototypeTechStack }>({
+const form = reactive<{ name: string; description: string; techStack: PrototypeTechStack; customPrompt: string }>({
   name: '',
   description: '',
   techStack: 'vue3-element',
+  customPrompt: '',
 });
 
 async function handleSubmit() {
@@ -57,6 +66,7 @@ async function handleSubmit() {
     ElMessage.success('项目创建成功');
     form.name = '';
     form.description = '';
+    form.customPrompt = '';
     visible.value = false;
     emit('created', project);
   } catch (err) {

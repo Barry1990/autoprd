@@ -30,6 +30,7 @@ interface ProjectRow {
   description: string;
   tech_stack: string;
   outline_md: string;
+  custom_prompt: string;
   created_at: number;
   updated_at: number;
 }
@@ -74,6 +75,7 @@ function mapProject(row: ProjectRow): Project {
     description: row.description,
     techStack: row.tech_stack as Project['techStack'],
     outlineMd: row.outline_md,
+    customPrompt: row.custom_prompt ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -183,8 +185,8 @@ export const projectRepo = {
     const id = crypto.randomUUID();
     const now = Date.now();
     db.prepare(
-      'INSERT INTO projects (id, name, description, tech_stack, outline_md, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, dto.name, dto.description ?? '', dto.techStack ?? 'vue3-element', '', now, now);
+      'INSERT INTO projects (id, name, description, tech_stack, outline_md, custom_prompt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, dto.name, dto.description ?? '', dto.techStack ?? 'vue3-element', '', dto.customPrompt ?? '', now, now);
     return this.getById(id)!;
   },
 
@@ -195,13 +197,14 @@ export const projectRepo = {
 
     db.prepare(
       `UPDATE projects
-       SET name = ?, description = ?, tech_stack = ?, outline_md = ?, updated_at = ?
+       SET name = ?, description = ?, tech_stack = ?, outline_md = ?, custom_prompt = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       dto.name ?? existing.name,
       dto.description ?? existing.description,
       dto.techStack ?? existing.techStack,
       dto.outlineMd ?? existing.outlineMd,
+      dto.customPrompt ?? existing.customPrompt,
       now,
       id
     );
@@ -306,38 +309,51 @@ export const moduleRepo = {
     let order = 0;
 
     const insertOrReuse = (seed: OutlineModuleSeed, parentId: string | null) => {
-      const existing = byTitle.get(seed.title);
+      if (!seed || typeof seed !== 'object') return;
+      const rawTitle = seed.title ?? (seed as unknown as { name?: unknown }).name;
+      const title = typeof rawTitle === 'string' ? rawTitle.trim() : String(rawTitle ?? '').trim();
+      if (!title) return;
+
+      const summary = typeof seed.summary === 'string' ? seed.summary : '';
+      const existing = byTitle.get(title);
       let currentId: string;
       if (existing) {
         currentId = existing.id;
         db.prepare('UPDATE modules SET parent_id = ?, summary = ?, sort_order = ?, updated_at = ? WHERE id = ?').run(
           parentId,
-          seed.summary ?? existing.summary,
+          summary || existing.summary,
           order++,
           now,
           currentId
         );
       } else {
         currentId = crypto.randomUUID();
-        const initialPrd = `# ${seed.title}\n\n> ${seed.summary || '待补充模块需求描述'}\n`;
+        const initialPrd = `# ${title}\n\n> ${summary || '待补充模块需求描述'}\n`;
         db.prepare(
           `INSERT INTO modules (id, project_id, parent_id, title, summary, sort_order, prd_markdown, prototype_html, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(currentId, projectId, parentId, seed.title, seed.summary ?? '', order++, initialPrd, '', now);
+        ).run(currentId, projectId, parentId, title, summary, order++, initialPrd, '', now);
       }
 
-      if (seed.children?.length) {
+      if (Array.isArray(seed.children) && seed.children.length) {
         for (const child of seed.children) {
           insertOrReuse(child, currentId);
         }
       }
     };
 
-    for (const seed of seeds) {
-      insertOrReuse(seed, null);
+    db.exec('BEGIN');
+    try {
+      for (const seed of seeds) {
+        insertOrReuse(seed, null);
+      }
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
     }
 
-    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
     return this.listByProject(projectId);
   },
 };

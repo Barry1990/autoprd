@@ -36,7 +36,23 @@ export async function chatRoutes(app: FastifyInstance) {
 
     // 2. 确定当前有效意图并按模式精准裁剪上下文
     const allHistory = messageRepo.list(projectId, moduleId);
+    const projectModules = moduleRepo.listByProject(projectId);
     const isDirectory = activeModule ? moduleRepo.hasChildren(activeModule.id) : false;
+
+    // 向上追溯祖先目录链（从顶层父目录到直接父目录）
+    const ancestors: typeof projectModules = [];
+    if (activeModule) {
+      const moduleById = new Map(projectModules.map((m) => [m.id, m]));
+      const visited = new Set<string>([activeModule.id]);
+      let curParentId = activeModule.parentId;
+      while (curParentId && !visited.has(curParentId)) {
+        visited.add(curParentId);
+        const parentMod = moduleById.get(curParentId);
+        if (!parentMod) break;
+        ancestors.unshift(parentMod);
+        curParentId = parentMod.parentId;
+      }
+    }
 
     const effectiveMode: 'outline' | 'prd' | 'sync-prototype' | 'prototype-chat' | 'module' =
       !activeModule || mode === 'outline'
@@ -51,20 +67,20 @@ export async function chatRoutes(app: FastifyInstance) {
     let historyLimit = 8;
 
     if (effectiveMode === 'outline') {
-      systemPrompt = buildOutlineSystemPrompt(project, moduleRepo.listByProject(projectId));
+      systemPrompt = buildOutlineSystemPrompt(project, projectModules);
       historyLimit = 10;
     } else if (effectiveMode === 'prd') {
-      systemPrompt = buildPrdSystemPrompt(project, activeModule!, isDirectory);
+      systemPrompt = buildPrdSystemPrompt(project, activeModule!, isDirectory, ancestors);
       historyLimit = 8;
     } else if (effectiveMode === 'sync-prototype') {
-      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, false);
+      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, false, ancestors);
       // 仅保留当前触发指令，避免聊 PRD 的历史对话干扰原型生成
       historyLimit = 1;
     } else if (effectiveMode === 'prototype-chat') {
-      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, true);
+      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, true, ancestors);
       historyLimit = 4;
     } else {
-      systemPrompt = buildModuleSystemPrompt(project, activeModule!, 'module', false);
+      systemPrompt = buildModuleSystemPrompt(project, activeModule!, 'module', false, ancestors);
       historyLimit = 8;
     }
 
@@ -105,6 +121,13 @@ export async function chatRoutes(app: FastifyInstance) {
 
       const parsed = parseAiResponseBlocks(fullContent);
 
+      if (parsed.question) {
+        sendSse(reply.raw, {
+          type: 'question',
+          question: parsed.question,
+        });
+      }
+
       if (parsed.outline) {
         projectRepo.update(projectId, { outlineMd: parsed.outline.outlineMd || project.outlineMd });
         const syncedModules = moduleRepo.syncFromOutline(projectId, parsed.outline.modules);
@@ -142,6 +165,7 @@ export async function chatRoutes(app: FastifyInstance) {
       const assistantMsg = messageRepo.add(projectId, moduleId, 'assistant', parsed.cleanText || '已完成处理。');
       sendSse(reply.raw, { type: 'done', message: assistantMsg });
     } catch (err) {
+      app.log.error(err, 'chat stream error');
       const errMsg = err instanceof Error ? err.message : String(err);
       sendSse(reply.raw, { type: 'error', error: errMsg });
     } finally {

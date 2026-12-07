@@ -30,6 +30,7 @@ db.exec(`
     description TEXT NOT NULL DEFAULT '',
     tech_stack TEXT NOT NULL DEFAULT 'vue3-element',
     outline_md TEXT NOT NULL DEFAULT '',
+    custom_prompt TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -57,3 +58,8 @@ db.exec(`
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
 `);
+
+const projectColumns = db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>;
+if (!projectColumns.some((c) => c.name === 'custom_prompt')) {
+  db.exec("ALTER TABLE projects ADD COLUMN custom_prompt TEXT NOT NULL DEFAULT ''");
+}
