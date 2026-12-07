@@ -67,7 +67,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'save', value: string): void;
-  (e: 'sync-prototype'): void;
+  (e: 'sync-prototype', latestContent?: string): void;
 }>();
 
 function normalizeNewlines(val: string): string {
@@ -176,10 +176,9 @@ function handleSave() {
 }
 
 function handleSyncPrototype() {
-  if (dirty.value) {
-    handleSave();
-  }
-  emit('sync-prototype');
+  const latest = viewMode.value === 'wysiwyg' && vditor && vditorReady ? vditor.getValue() : draft.value;
+  draft.value = latest;
+  emit('sync-prototype', dirty.value ? latest : undefined);
 }
 
 function onKeyDown(e: KeyboardEvent) {

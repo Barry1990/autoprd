@@ -8,7 +8,7 @@ export function buildOutlineSystemPrompt(project: Project, existingModules: Proj
   return `你是一位资深互联网产品架构师与高级产品经理，正在协助产品人员梳理【${project.name}】的产品大纲与模块结构。
 
 项目背景：${project.description || '待补充'}
-目标原型技术栈：${project.techStack}
+目标原型技术栈：Vue 3 + Element Plus（本地内置标准组件库）
 当前已有模块：
 ${existingList}
 
@@ -35,10 +35,23 @@ ${existingList}
 - <<<OUTLINE_JSON>>> 内部必须是合法的 JSON，不要包含注释。`;
 }
 
-export function buildModuleSystemPrompt(
+function getPrototypeTechInstruction(_techStack?: Project['techStack']): string {
+  return `原型代码要求（Vue 3 + Element Plus 本地标准单页 HTML）：
+- 必须是完整、独立、可直接放入 <iframe srcdoc> 运行的 HTML5 文档。
+- 必须严格使用项目本地内置资源路径引入 Vue 3 与 Element Plus，严禁使用任何外部 CDN（如 unpkg.com、jsdelivr.net、cdn.tailwindcss.com 等）：
+  <link rel="stylesheet" href="/vendor/element-plus/index.css" />
+  <script src="/vendor/vue/vue.global.prod.js"></script>
+  <script src="/vendor/element-plus/index.full.min.js"></script>
+  <script src="/vendor/element-plus/icons-vue.iife.min.js"></script>
+- 如需图标，请注册 ElementPlusIconsVue：for (const [key, component] of Object.entries(ElementPlusIconsVue)) app.component(key, component)。
+- 统一遵循 Element Plus 视觉与交互规范（使用 el-card、el-form、el-table、el-dialog、el-drawer、el-tag、el-pagination、ElMessage 等标准组件）。
+- 【严禁出现外层导航壳】绝对不要生成系统的左侧菜单栏（Sidebar/Aside）、全局顶部导航栏（Header/Navbar）或系统级登录框！外层菜单由工作台和最终导出的总入口统一提供。
+- 页面必须以纯粹的内容区铺满容器（例如 body { margin: 0; padding: 20px; background: #f5f7fa; }），只包含当前业务页面自身的内容（如页头标题/说明、筛选条件栏、操作按钮区、数据表格/卡片、新增编辑弹窗/抽屉等），并提供真实感十足的 Mock 数据与可交互状态。`;
+}
+
+export function buildPrdSystemPrompt(
   project: Project,
   module: ProjectModule,
-  mode: 'auto' | 'module' | 'sync-prototype',
   isDirectory: boolean
 ): string {
   if (isDirectory) {
@@ -48,7 +61,7 @@ export function buildModuleSystemPrompt(
 目录简介：${module.summary || '无'}
 
 重要说明：
-- 「${module.title}」是一个**上级菜单目录**（其下包含子页面），因此**不需要生成任何原型代码**（不要输出 <<<PROTOTYPE_HTML>>>）。
+- 「${module.title}」是一个**上级菜单目录**（其下包含子页面），因此**不需要生成任何原型代码**（严禁输出 <<<PROTOTYPE_HTML>>>）。
 - 请聚焦于该目录分组的整体业务定位、模块间协作关系、权限边界或共性规则。
 
 当前目录的 PRD 内容：
@@ -58,39 +71,123 @@ ${module.prdMarkdown || '（尚未编写 PRD）'}
 
 输出协议规范：
 1. 先用简洁的中文说明你的设计思路或改动点。
-2. 如需更新目录 PRD，请输出：
+2. 如需生成或更新目录 PRD，请严格输出：
 <<<PRD_MD>>>
 （完整的 Markdown 格式分组概述 PRD）
 <<<END_PRD_MD>>>`;
   }
 
-  const techInstruction =
-    project.techStack === 'vue3-element'
-      ? `原型代码要求（Vue 3 + Element Plus 独立单页 HTML）：
-- 必须是完整、独立、可直接放入 <iframe srcdoc> 运行的 HTML5 文档。
-- 通过 CDN 引入 Vue 3 与 Element Plus：
-  <link rel="stylesheet" href="https://unpkg.com/element-plus/dist/index.css" />
-  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-  <script src="https://unpkg.com/element-plus/dist/index.full.min.js"></script>
-  <script src="https://unpkg.com/@element-plus/icons-vue/dist/index.iife.min.js"></script>
-- 如需图标，请注册 ElementPlusIconsVue：for (const [key, component] of Object.entries(ElementPlusIconsVue)) app.component(key, component)。
-- 【严禁出现外层导航壳】绝对不要生成系统的左侧菜单栏（Sidebar/Aside）、全局顶部导航栏（Header/Navbar）或系统级登录框！外层菜单由工作台和最终导出的总入口统一提供。
-- 页面必须以纯粹的内容区铺满容器（例如 body { margin: 0; padding: 20px; background: #f5f7fa; }），只包含当前业务页面自身的内容（如页头标题/说明、筛选条件栏、操作按钮区、数据表格/卡片、新增编辑弹窗/抽屉等），并提供真实感十足的 Mock 数据与可交互状态。`
-      : `原型代码要求（HTML5 + Tailwind CSS 独立单页 HTML）：
-- 必须是完整、独立、可直接放入 <iframe srcdoc> 运行的 HTML5 文档。
-- 引入 Tailwind CDN：<script src="https://cdn.tailwindcss.com"></script>。
-- 【严禁出现外层导航壳】绝对不要生成系统的左侧菜单栏（Sidebar）或全局顶部导航栏（Header），只渲染当前业务页面自身的内容区，铺满容器独立运行，包含真实 Mock 数据与基础 JS 交互。`;
+  return `你是一位资深产品经理，正在协助产品人员讨论、编写和打磨【${project.name}】中【${module.title}】功能页面的 PRD 文档。
 
-  const modeHint =
-    mode === 'sync-prototype'
-      ? '当前指令重点：用户可能刚手动修改了 PRD 文档，请严格依据最新 PRD 内容重新生成或同步更新原型页面代码（如 PRD 无需改动可不输出 <<<PRD_MD>>> 块）。'
-      : '当前指令重点：请同时保证 PRD 文档与原型页面的高度一一对应（页面上的每个按钮、字段、状态和弹窗，在 PRD 中都应有对应业务规则说明）。';
+项目背景：${project.description || '无'}
+页面简介：${module.summary || '无'}
+
+重要约束（请严格遵守）：
+- 当前阶段**只专注于 PRD 文档本身**，**绝对不要生成或输出任何 HTML / Vue / 原型代码**（严禁输出 <<<PROTOTYPE_HTML>>>）。
+- 如果用户的需求还不够清晰，可以先用简洁的中文追问或给出业务建议；当需要输出或更新 PRD 时，再附带 <<<PRD_MD>>> 块。
+- 修改已有 PRD 时，请保留用户手动修改过且未被要求删除的内容，只做增量完善或定向修改。
+
+当前页面的 PRD 内容：
+\`\`\`markdown
+${module.prdMarkdown || '（尚未编写 PRD）'}
+\`\`\`
+
+输出协议规范：
+1. 先用简洁的中文说明你的理解、建议或本次 PRD 改动点。
+2. 当需要生成或更新当前页面的 PRD 时，请严格输出完整 Markdown：
+<<<PRD_MD>>>
+（完整的 Markdown 格式 PRD，建议包含：功能概述、页面布局与元素说明、字段与校验规则、交互与状态流转、异常边界处理）
+<<<END_PRD_MD>>>`;
+}
+
+export function buildPrototypeSystemPrompt(
+  project: Project,
+  module: ProjectModule,
+  isTweak: boolean
+): string {
+  const techInstruction = getPrototypeTechInstruction(project.techStack);
+
+  if (isTweak) {
+    const existingHtml = module.prototypeHtml
+      ? module.prototypeHtml.slice(0, 12000)
+      : '（当前尚无原型代码，请根据下方 PRD 从零生成）';
+
+    return `你是一位资深全栈前端原型专家，正在协助产品人员微调【${project.name}】中【${module.title}】页面的交互原型代码。
+
+项目背景：${project.description || '无'}
+页面简介：${module.summary || '无'}
+
+重要约束（请严格遵守）：
+- 当前阶段**只专注于修改原型 HTML 代码**，**严禁输出 <<<PRD_MD>>>**。
+- 请在现有原型代码的基础上，精准落实用户的调整要求，保持其余功能与真实 Mock 数据完整可运行。
+
+当前页面的 PRD 参考：
+\`\`\`markdown
+${module.prdMarkdown || '（暂无 PRD）'}
+\`\`\`
+
+当前页面的原型 HTML：
+\`\`\`html
+${existingHtml}
+\`\`\`
+
+${techInstruction}
+
+输出协议规范：
+1. 先用 1~3 句简洁中文说明你对原型的改动点。
+2. 严格输出完整可运行的 HTML5 代码（不要在标签内包裹 \`\`\`html）：
+<<<PROTOTYPE_HTML>>>
+<!DOCTYPE html>
+...
+</html>
+<<<END_PROTOTYPE_HTML>>>`;
+  }
+
+  return `你是一位资深全栈前端原型专家，正在严格依据定稿后的 PRD 文档，为【${project.name}】中的【${module.title}】页面生成独立交互原型。
+
+项目背景：${project.description || '无'}
+页面简介：${module.summary || '无'}
+
+重要约束（请严格遵守）：
+- 当前阶段**只负责根据 PRD 生成原型 HTML 代码**，**严禁修改或输出 <<<PRD_MD>>>**。
+- 严格对照下方 PRD 中的页面布局、字段、校验规则、按钮操作、弹窗/抽屉和状态流转进行还原，不要遗漏核心交互，也不要擅自臆造无关的全局导航。
+
+当前页面的最新 PRD 文档：
+\`\`\`markdown
+${module.prdMarkdown || '（尚未编写 PRD，请根据页面简介合理设计一个完整可用的业务原型）'}
+\`\`\`
+
+${techInstruction}
+
+输出协议规范：
+1. 先用 1~3 句简洁中文说明原型还原的页面结构与核心交互。
+2. 严格输出完整可运行的 HTML5 代码（不要在标签内包裹 \`\`\`html）：
+<<<PROTOTYPE_HTML>>>
+<!DOCTYPE html>
+...
+</html>
+<<<END_PROTOTYPE_HTML>>>`;
+}
+
+export function buildModuleSystemPrompt(
+  project: Project,
+  module: ProjectModule,
+  mode: 'auto' | 'module' | 'sync-prototype',
+  isDirectory: boolean
+): string {
+  if (isDirectory || mode === 'sync-prototype') {
+    return isDirectory
+      ? buildPrdSystemPrompt(project, module, true)
+      : buildPrototypeSystemPrompt(project, module, false);
+  }
+
+  const techInstruction = getPrototypeTechInstruction(project.techStack);
 
   return `你是一位资深产品经理兼全栈前端原型专家，正在协助产品人员编写【${project.name}】中【${module.title}】功能页面的 PRD 与独立交互原型。
 
 项目背景：${project.description || '无'}
 页面简介：${module.summary || '无'}
-${modeHint}
+当前指令重点：请同时保证 PRD 文档与原型页面的高度一一对应（页面上的每个按钮、字段、状态和弹窗，在 PRD 中都应有对应业务规则说明）。
 
 当前页面的 PRD 内容：
 \`\`\`markdown

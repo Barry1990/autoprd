@@ -92,8 +92,8 @@ export interface ChatStreamRequest {
   moduleId: string | null;
   aiConfigId?: string;
   prompt: string;
-  /** 可选：指示 AI 当前意图（outline: 生成/更新大纲, module: 生成/更新模块PRD与原型, sync-prototype: 仅根据PRD同步原型） */
-  mode?: 'auto' | 'outline' | 'module' | 'sync-prototype';
+  /** 可选：指示 AI 当前意图（outline: 生成/更新大纲, prd: 仅讨论或更新PRD, sync-prototype: 仅根据PRD生成/同步原型, prototype-chat: 仅微调原型, module: PRD+原型一体生成） */
+  mode?: 'auto' | 'outline' | 'prd' | 'sync-prototype' | 'prototype-chat' | 'module';
 }
 
 export interface OutlineModuleSeed {

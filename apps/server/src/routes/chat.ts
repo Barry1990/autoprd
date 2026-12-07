@@ -2,7 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import OpenAI from 'openai';
 import type { ChatSseEvent, ChatStreamRequest } from '@autoprd/shared';
 import { aiConfigRepo, messageRepo, moduleRepo, projectRepo } from '../db/repo.js';
-import { buildModuleSystemPrompt, buildOutlineSystemPrompt } from '../ai/prompts.js';
+import {
+  buildModuleSystemPrompt,
+  buildOutlineSystemPrompt,
+  buildPrdSystemPrompt,
+  buildPrototypeSystemPrompt,
+} from '../ai/prompts.js';
 import { parseAiResponseBlocks } from '../ai/parser.js';
 
 function sendSse(raw: NodeJS.WritableStream, event: ChatSseEvent) {
@@ -29,18 +34,41 @@ export async function chatRoutes(app: FastifyInstance) {
     // 1. 记录用户消息
     messageRepo.add(projectId, moduleId, 'user', prompt);
 
-    // 2. 构造历史上下文（保留最近 12 条，控制 token 消耗）
-    const history = messageRepo.list(projectId, moduleId).slice(-12);
+    // 2. 确定当前有效意图并按模式精准裁剪上下文
+    const allHistory = messageRepo.list(projectId, moduleId);
     const isDirectory = activeModule ? moduleRepo.hasChildren(activeModule.id) : false;
-    const systemPrompt =
-      activeModule && mode !== 'outline'
-        ? buildModuleSystemPrompt(
-            project,
-            activeModule,
-            mode === 'sync-prototype' ? 'sync-prototype' : 'module',
-            isDirectory
-          )
-        : buildOutlineSystemPrompt(project, moduleRepo.listByProject(projectId));
+
+    const effectiveMode: 'outline' | 'prd' | 'sync-prototype' | 'prototype-chat' | 'module' =
+      !activeModule || mode === 'outline'
+        ? 'outline'
+        : isDirectory
+          ? 'prd'
+          : mode === 'auto'
+            ? 'prd'
+            : mode;
+
+    let systemPrompt = '';
+    let historyLimit = 8;
+
+    if (effectiveMode === 'outline') {
+      systemPrompt = buildOutlineSystemPrompt(project, moduleRepo.listByProject(projectId));
+      historyLimit = 10;
+    } else if (effectiveMode === 'prd') {
+      systemPrompt = buildPrdSystemPrompt(project, activeModule!, isDirectory);
+      historyLimit = 8;
+    } else if (effectiveMode === 'sync-prototype') {
+      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, false);
+      // 仅保留当前触发指令，避免聊 PRD 的历史对话干扰原型生成
+      historyLimit = 1;
+    } else if (effectiveMode === 'prototype-chat') {
+      systemPrompt = buildPrototypeSystemPrompt(project, activeModule!, true);
+      historyLimit = 4;
+    } else {
+      systemPrompt = buildModuleSystemPrompt(project, activeModule!, 'module', false);
+      historyLimit = 8;
+    }
+
+    const history = allHistory.slice(-historyLimit);
 
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
       { role: 'system', content: systemPrompt },
@@ -88,7 +116,7 @@ export async function chatRoutes(app: FastifyInstance) {
       }
 
       if (activeModule) {
-        if (parsed.prdMarkdown !== null) {
+        if (parsed.prdMarkdown !== null && (effectiveMode === 'prd' || effectiveMode === 'module')) {
           moduleRepo.update(activeModule.id, { prdMarkdown: parsed.prdMarkdown });
           sendSse(reply.raw, {
             type: 'prd_updated',
@@ -97,7 +125,11 @@ export async function chatRoutes(app: FastifyInstance) {
           });
         }
 
-        if (!isDirectory && parsed.prototypeHtml !== null) {
+        if (
+          !isDirectory &&
+          parsed.prototypeHtml !== null &&
+          (effectiveMode === 'sync-prototype' || effectiveMode === 'prototype-chat' || effectiveMode === 'module')
+        ) {
           moduleRepo.update(activeModule.id, { prototypeHtml: parsed.prototypeHtml });
           sendSse(reply.raw, {
             type: 'prototype_updated',

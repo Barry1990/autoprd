@@ -100,12 +100,28 @@ const errorHookScript = `<script>
 })();
 <\/script>`;
 
+function normalizePrototypeAssets(rawHtml: string): string {
+  const baseTag = `<base href="${window.location.origin}/" />`;
+  const normalized = rawHtml
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/element-plus(?:@[^/]+)?\/dist\/index\.css/gi, '/vendor/element-plus/index.css')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/vue(?:@[^/]+)?\/dist\/vue\.global(?:\.prod)?\.js/gi, '/vendor/vue/vue.global.prod.js')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/element-plus(?:@[^/]+)?\/dist\/index\.full(?:\.min)?\.js/gi, '/vendor/element-plus/index.full.min.js')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/@element-plus\/icons-vue(?:@[^/]+)?\/dist\/index\.iife(?:\.min)?\.js/gi, '/vendor/element-plus/icons-vue.iife.min.js');
+
+  if (/<base\b/i.test(normalized)) return normalized;
+  if (/<head[^>]*>/i.test(normalized)) {
+    return normalized.replace(/<head([^>]*)>/i, `<head$1>\n  ${baseTag}`);
+  }
+  return `${baseTag}\n${normalized}`;
+}
+
 const wrappedHtml = computed(() => {
   if (!props.html) return '';
-  if (/<head[^>]*>/i.test(props.html)) {
-    return props.html.replace(/<head([^>]*)>/i, `<head$1>\n${errorHookScript}`);
+  const withBase = normalizePrototypeAssets(props.html);
+  if (/<head[^>]*>/i.test(withBase)) {
+    return withBase.replace(/<head([^>]*)>/i, `<head$1>\n${errorHookScript}`);
   }
-  return `${errorHookScript}\n${props.html}`;
+  return `${errorHookScript}\n${withBase}`;
 });
 
 function handleWindowMessage(ev: MessageEvent) {
@@ -119,7 +135,7 @@ onBeforeUnmount(() => window.removeEventListener('message', handleWindowMessage)
 
 function openInNewTab() {
   if (!props.html) return;
-  const blob = new Blob([props.html], { type: 'text/html;charset=utf-8' });
+  const blob = new Blob([normalizePrototypeAssets(props.html)], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   window.open(url, '_blank');
 }

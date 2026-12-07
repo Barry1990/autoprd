@@ -12,11 +12,8 @@
           placeholder="简单描述你的系统定位与核心目标，AI 会据此协助生成大纲..."
         />
       </el-form-item>
-      <el-form-item label="原型技术栈">
-        <el-radio-group v-model="form.techStack">
-          <el-radio value="vue3-element">Vue 3 + Element Plus</el-radio>
-          <el-radio value="html-tailwind">HTML + Tailwind CSS</el-radio>
-        </el-radio-group>
+      <el-form-item label="原型规范">
+        <el-tag type="info" effect="plain">Vue 3 + Element Plus（本地内置组件库）</el-tag>
       </el-form-item>
     </el-form>
     <template #footer>

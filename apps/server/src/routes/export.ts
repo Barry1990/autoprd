@@ -1,7 +1,20 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import archiver from 'archiver';
 import type { ProjectModule } from '@autoprd/shared';
 import { moduleRepo, projectRepo } from '../db/repo.js';
+
+const VENDOR_DIR = fileURLToPath(new URL('../../../web/public/vendor', import.meta.url));
+
+function rewritePrototypeAssetsForExport(html: string): string {
+  return html
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/element-plus(?:@[^/]+)?\/dist\/index\.css/gi, '../vendor/element-plus/index.css')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/vue(?:@[^/]+)?\/dist\/vue\.global(?:\.prod)?\.js/gi, '../vendor/vue/vue.global.prod.js')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/element-plus(?:@[^/]+)?\/dist\/index\.full(?:\.min)?\.js/gi, '../vendor/element-plus/index.full.min.js')
+    .replace(/https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm)\/@element-plus\/icons-vue(?:@[^/]+)?\/dist\/index\.iife(?:\.min)?\.js/gi, '../vendor/element-plus/icons-vue.iife.min.js')
+    .replace(/(["'])\/vendor\//g, '$1../vendor/');
+}
 
 interface TreeNode {
   module: ProjectModule;
@@ -306,10 +319,16 @@ export async function exportRoutes(app: FastifyInstance) {
     const archive = archiver('zip', { zlib: { level: 9 } });
     archive.pipe(reply.raw);
 
+    if (fs.existsSync(VENDOR_DIR)) {
+      archive.directory(VENDOR_DIR, 'vendor');
+    }
+
     archive.append(buildPrototypeShellHtml(project.name, tree), { name: 'index.html' });
     for (const { node } of leaves) {
       const mod = node.module;
-      const html = mod.prototypeHtml?.trim() ? mod.prototypeHtml : buildPlaceholderHtml(mod);
+      const html = mod.prototypeHtml?.trim()
+        ? rewritePrototypeAssetsForExport(mod.prototypeHtml)
+        : buildPlaceholderHtml(mod);
       archive.append(html, { name: `pages/${mod.id}.html` });
     }
 

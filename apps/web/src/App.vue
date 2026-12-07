@@ -167,15 +167,43 @@
               >
                 ✨ 生成目录概述 PRD
               </el-button>
-              <el-button
-                v-else
-                size="small"
-                plain
-                :disabled="streaming"
-                @click="sendQuickPrompt(`请为「${activeModule.title}」页面编写详细的 PRD 文档，并同步生成独立运行的单页交互原型（不要包含全局侧边栏和顶栏）。`)"
-              >
-                ✨ 生成 PRD + 独立原型
-              </el-button>
+              <template v-else>
+                <el-button
+                  size="small"
+                  plain
+                  :disabled="streaming"
+                  @click="sendQuickPrompt(`请为「${activeModule.title}」页面编写或完善详细的 PRD 文档（包含功能概述、页面布局、字段规则、交互与状态流转）。`, 'prd')"
+                >
+                  📝 生成/完善 PRD
+                </el-button>
+                <el-button
+                  size="small"
+                  type="success"
+                  plain
+                  :disabled="streaming || !activeModule.prdMarkdown?.trim()"
+                  :title="activeModule.prdMarkdown?.trim() ? '严格依据当前 PRD 生成右侧独立原型' : '请先生成或编写 PRD 文档'"
+                  @click="handleSyncPrototypeFromPrd()"
+                >
+                  🎨 按 PRD 生成原型
+                </el-button>
+                <el-button
+                  size="small"
+                  plain
+                  :disabled="streaming"
+                  title="适合商用大模型：一次性生成 PRD 与原型"
+                  @click="sendQuickPrompt(`请为「${activeModule.title}」页面编写详细的 PRD 文档，并同步生成独立运行的单页交互原型（不要包含全局侧边栏和顶栏）。`, 'module')"
+                >
+                  ⚡ 一条龙
+                </el-button>
+              </template>
+            </div>
+            <div v-if="activeModule && !isActiveDirectory" class="mode-switch-row">
+              <span class="mode-label">对话模式：</span>
+              <el-radio-group v-model="leafChatMode" size="small" :disabled="streaming">
+                <el-radio-button value="prd">聊 PRD</el-radio-button>
+                <el-radio-button value="prototype-chat">调原型</el-radio-button>
+                <el-radio-button value="module">PRD+原型</el-radio-button>
+              </el-radio-group>
             </div>
             <div class="input-row">
               <el-input
@@ -183,7 +211,7 @@
                 type="textarea"
                 :autosize="{ minRows: 2, maxRows: 5 }"
                 resize="none"
-                placeholder="输入需求描述或修改指令（点击右侧「发送」按钮提交）"
+                :placeholder="chatPlaceholder"
               />
               <el-button type="primary" :loading="streaming" style="height: 52px;" @click="handleSendChat()">
                 发送
@@ -253,7 +281,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { marked } from 'marked';
-import type { AiConfig, ChatMessage, Project, ProjectModule } from '@autoprd/shared';
+import type { AiConfig, ChatMessage, ChatStreamRequest, Project, ProjectModule } from '@autoprd/shared';
 import { api } from './api/client';
 import AiConfigDialog from './components/AiConfigDialog.vue';
 import ProjectDialog from './components/ProjectDialog.vue';
@@ -299,10 +327,19 @@ const moduleTree = computed<ModuleTreeNode[]>(() => {
 
 const messages = ref<ChatMessage[]>([]);
 const chatInput = ref('');
+const leafChatMode = ref<'prd' | 'prototype-chat' | 'module'>('prd');
 const streaming = ref(false);
 const streamingText = ref('');
 const savingPrd = ref(false);
 const chatScrollRef = ref<HTMLElement | null>(null);
+
+const chatPlaceholder = computed(() => {
+  if (!activeModule.value) return '描述产品目标、核心流程或模块调整想法（点击右侧「发送」提交）';
+  if (isActiveDirectory.value) return '描述该目录分组的业务边界或共性规则（点击右侧「发送」提交）';
+  if (leafChatMode.value === 'prd') return '【聊 PRD】输入需求细节或 PRD 修改意见（不会改动右侧原型）';
+  if (leafChatMode.value === 'prototype-chat') return '【调原型】输入 UI/交互微调指令（仅修改右侧原型，不动 PRD）';
+  return '【PRD+原型】输入需求，同步更新 PRD 与原型（推荐商用大模型）';
+});
 
 async function loadAiConfigs() {
   aiConfigs.value = await api.listAiConfigs();
@@ -433,20 +470,25 @@ async function handleClearChat() {
   messages.value = [];
 }
 
-function sendQuickPrompt(text: string) {
+function sendQuickPrompt(text: string, mode?: ChatStreamRequest['mode']) {
   chatInput.value = text;
-  handleSendChat();
+  handleSendChat(undefined, mode);
 }
 
-function handleSyncPrototypeFromPrd() {
+async function handleSyncPrototypeFromPrd(latestContent?: string) {
   if (!activeModule.value) return;
+  if (latestContent !== undefined) {
+    await handleSaveMarkdown(latestContent);
+  }
   handleSendChat('请严格根据最新的 PRD 文档内容，同步更新右侧原型页面代码。', 'sync-prototype');
 }
 
 async function handleSendChat(
   overridePrompt?: string,
-  mode: 'auto' | 'outline' | 'module' | 'sync-prototype' = 'auto'
+  mode?: ChatStreamRequest['mode']
 ) {
+  const effectiveMode: ChatStreamRequest['mode'] =
+    mode ?? (activeModule.value && !isActiveDirectory.value ? leafChatMode.value : 'auto');
   const prompt = (overridePrompt ?? chatInput.value).trim();
   if (!prompt || !activeProject.value || streaming.value) return;
 
@@ -478,7 +520,7 @@ async function handleSendChat(
         moduleId: activeModuleId.value,
         aiConfigId: activeAiConfigId.value,
         prompt,
-        mode,
+        mode: effectiveMode,
       },
       (ev) => {
         if (ev.type === 'text') {
@@ -794,6 +836,19 @@ onMounted(async () => {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mode-label {
+  font-size: 12px;
+  color: #6b7280;
+  white-space: nowrap;
 }
 
 .input-row {
